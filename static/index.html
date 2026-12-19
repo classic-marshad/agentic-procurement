@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Procurement · Review desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172e32;background:#f7f8f5;font:15px/1.55 "Segoe UI",sans-serif;height:100dvh;display:flex;flex-direction:column}
+header,form,nav,.row{display:flex;align-items:center;gap:12px}header{padding:16px 5%;background:white;border-bottom:1px solid #dee6e1;font-size:17px;font-weight:650}
+svg{background:#0a665a;border-radius:11px;padding:8px;width:38px;height:38px}small{font-size:12px;color:#526868;font-weight:500}
+header small{margin-left:auto}main{overflow:auto;flex:1}section,footer{width:min(860px,92%);margin:auto}
+section{padding:6vh 0 25px}h1{font:normal clamp(30px,5vw,48px)/1.1 Georgia;margin:12px 0;letter-spacing:-1px}
+b{color:#0a665a;font-size:12px;letter-spacing:1.5px;text-transform:uppercase}p{margin:7px 0 16px;white-space:pre-line;overflow-wrap:anywhere}
+nav{flex-wrap:wrap;margin:26px 0}button,a{font:inherit;cursor:pointer;color:#095b51;background:white;border:1px solid #cbdad6;border-radius:10px;padding:10px 15px;text-decoration:none}
+button:hover,a:hover{background:#e2f4ee}button:disabled{opacity:.55;cursor:default}
+article{background:white;border:1px solid #dce5df;padding:20px;border-radius:16px;margin:20px 0}
+article p:last-child{margin-bottom:0}.user{background:#dbeee8;padding:10px 16px;margin:24px 0 0 auto;border-radius:15px 15px 2px 15px;width:fit-content;max-width:85%}
+.grid{max-height:42vh;overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:10px;text-align:left;border-bottom:1px solid #ebefeb}th{background:#eff5f2;position:sticky;top:0}td:last-child,th:last-child{text-align:right;white-space:nowrap}
+footer{padding:10px 0 20px;text-align:center}form{border:1px solid #b9cfc8;background:white;padding:9px;border-radius:17px;box-shadow:0 6px 25px #133c2a0b;margin-bottom:8px}
+input{flex:1;min-width:0;font:inherit;padding:10px;border:none}input:focus{outline-color:#5d9688}.primary{color:white;background:#086456;border-color:#086456}.primary:hover{background:#124b44}
+#mic{display:flex;align-items:center;gap:6px;padding:10px;background:#eff7f5}
+#mic svg{background:none;width:21px;height:21px;padding:0}
+#mic[aria-pressed=true]{color:#9b2525;border-color:#dc9494;background:#fff0ed}
+#voiceStatus{display:block;color:#385d58;margin-bottom:4px}
+@media(max-width:540px){#mic span{display:none}form{gap:4px}}
+</style></head><body>
+<header><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M3 3h13v7M3 3v18h9M7 8h5M7 12h3M12 16l3 3 7-8"/></svg>Procurement<small>Local workspace</small></header>
+<main><section>
+<b>Invoice review</b><h1>Where are we overpaying?</h1>
+<p>Explore supplier overbilling in Databricks or review a local ERPNext invoice.</p>
+<nav><button>Show overbilling</button><button>Show top PO cases</button><button>List purchase orders</button><button>List invoices</button><button>Show debit notes</button><button>Create a debit note</button></nav>
+<div id="messages" aria-live="polite"></div>
+</section></main>
+<footer><form><input aria-label="Ask procurement" required maxlength="500" placeholder="Type or dictate a question…">
+<button id="mic" type="button" aria-label="Start dictation" aria-pressed="false" aria-describedby="voiceStatus">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg><span>Speak</span></button>
+<button class="primary">Send ↑</button></form>
+<small id="voiceStatus" role="status">Your browser may send audio to its speech service. Review the text before sending.</small>
+<small>CF25 estimates are in JOD. Drafts require a linked, submitted ERPNext invoice and your approval.</small></footer>
+<script src="/static/voice.js"></script><script src="/static/chat.js"></script></body></html>

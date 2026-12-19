@@ -1,0 +1,75 @@
+import json
+import os
+from decimal import Decimal
+from urllib.parse import quote, urlsplit
+
+import requests
+from dotenv import load_dotenv
+
+
+class ERPNext:
+    def __init__(self):
+        load_dotenv()
+        self.base = os.environ["ERPNEXT_BASE_URL"].rstrip("/")
+        parsed = urlsplit(self.base)
+        if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("Remote ERPNext connections require HTTPS")
+        self.session = requests.Session()
+        self.session.headers["Authorization"] = (
+            f"token {os.environ['ERPNEXT_API_KEY']}:{os.environ['ERPNEXT_API_SECRET']}"
+        )
+
+    def request(self, path, **kwargs):
+        method = "POST" if "json" in kwargs else "GET"
+        response = self.session.request(
+            method, f"{self.base}/api/resource/{path}", timeout=15,
+            allow_redirects=False, **kwargs
+        )
+        if not 200 <= response.status_code < 300:
+            raise RuntimeError(f"ERPNext {method} failed (HTTP {response.status_code})")
+        return response.json(parse_float=Decimal)["data"]
+
+    def invoice(self, name):
+        return self.request("Purchase Invoice/" + quote(name, safe=""))
+
+    def invoices_for_po(self, po):
+        """Filter on invoice lines, even when the PO predates the recent list."""
+        filters = [["Purchase Invoice Item", "purchase_order", "=", po],
+                   ["docstatus", "=", 1], ["is_return", "=", 0]]
+        rows = self.request("Purchase Invoice", params={
+            "filters": json.dumps(filters), "fields": '["name"]',
+            "order_by": "name asc", "limit_page_length": 21,
+        })
+        if len(rows) >= 21:
+            raise ValueError("Too many linked rows. Review a specific ERPNext invoice ID.")
+        return list(dict.fromkeys(row["name"] for row in rows))
+
+    def recent(self, kind):
+        if kind not in ("Purchase Invoice", "Debit Note", "Purchase Order", "Purchase Receipt"):
+            raise ValueError("Unsupported document type")
+        filters = [["docstatus", "!=", 2]]
+        resource = kind
+        if kind in ("Purchase Invoice", "Debit Note"):
+            resource = "Purchase Invoice"
+            filters.append(["is_return", "=", int(kind == "Debit Note")])
+        return self.request(resource, params={
+            "filters": json.dumps(filters),
+            "fields": json.dumps(["name", "supplier", "status", "currency", "grand_total"]),
+            "order_by": "modified desc", "limit_page_length": 20,
+        })
+
+    def source(self, kind, name):
+        if kind not in ("Purchase Order", "Purchase Receipt") or not name:
+            raise ValueError("Missing PO or receipt reference")
+        return self.request(kind + "/" + quote(name, safe=""))
+
+    def adjustments(self, name):
+        filters = [["return_against", "=", name], ["is_return", "=", 1],
+                   ["docstatus", "!=", 2]]
+        return self.request("Purchase Invoice", params={
+            "filters": json.dumps(filters), "fields": '["name","docstatus"]',
+            "limit_page_length": 2,
+        })
+
+    def link(self, name):
+        return f"{self.base}/app/purchase-invoice/{quote(name, safe='')}"
