@@ -1,6 +1,8 @@
 """Local single-user procurement chat. Run with python chat.py."""
 import re
 import secrets
+import hashlib
+from decimal import Decimal
 from threading import Lock
 from time import monotonic
 from typing import TypedDict
@@ -11,18 +13,28 @@ from langgraph.graph import START, END, StateGraph
 from langgraph.types import Command, interrupt
 from waitress import serve
 
-from app.databricks.client import get_overbilling_cases, supplier_summary
+from app import agent, history, mapping
+from app.notifications import email
+from app.databricks.client import get_overbilling_cases, supplier_summary, invoice_details
 from app.erpnext.client import ERPNext
-from app.erpnext.debit_note import create_draft, investigate
+from app.erpnext import poc
+from app.erpnext.debit_note import create_draft, investigate, compare_prices
 
 app = Flask(__name__)
 app.config.update(SECRET_KEY=secrets.token_hex(), SESSION_COOKIE_SAMESITE="Strict",
                   MAX_CONTENT_LENGTH=4096, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
 pending = {}
+conversations = {}
 lock = Lock()
 
 
 class State(TypedDict, total=False):
+    choices: list
+    waiting_for_match: bool
+    history: list
+    references: str
+    drafts: dict
+    finance: str
     question: str
     previous: str
     selected: str
@@ -36,16 +48,179 @@ def recent(kind, prompt=""):
     return {"reply": dict(source="ERPNext", text=prompt + (
         f"Latest {kind} records. Select a document to review it." if docs else f"No visible {kind} records."),
         columns=[kind, "Supplier", "Status", "Currency", "Total"], selectable=True,
-        rows=[[d["name"], d["supplier"], d["status"], d["currency"], f"{d['grand_total']:,.2f}"]
+        rows=[[d["name"], d.get("supplier_name") or d["supplier"], d["status"], d["currency"], f"{d['grand_total']:,.2f}"]
               for d in docs])}
 
 
 def describe(doc):
-    return (f"{doc['name']} · {doc['supplier']} · {doc.get('status', 'Submitted')}\n"
+    return (f"{doc['name']} · {doc.get('supplier_name') or doc['supplier']} · {doc.get('status', 'Submitted')}\n"
             f"{doc['currency']} {doc['grand_total']:,.2f}")
 
 
+def warehouse_details(ref):
+    rows = invoice_details.invoke({"document": ref})
+    api = ERPNext()
+    links = {}
+    for row in rows:
+        po = row["po_number"]
+        if po not in links and row["derived_invoice_rate"] is not None:
+            try:
+                links[po] = ", ".join(api.invoices_for_po(po)) or "No posted invoice linked by PO"
+            except (RuntimeError, ValueError, OSError):
+                links[po] = "ERPNext check unavailable"
+    return {"selected": ref if ref.startswith("CF25") else "", "reply": dict(
+        source="Databricks", selectable=True,
+        text=("AP and purchase report, up to 20 rows. Amounts are PO totals. Never sum repeated POs. "
+              "A missing derived rate means the match is ambiguous. Source currency unavailable. "
+              "ERPNext matches use exact PO references. Verify supplier agreement." if rows else
+              "No qualifying CF25 match found in the AP and purchase reports."),
+        columns=["PO", "Supplier", "Invoice", "GRN", "Item", "Ordered", "Received", "Invoiced",
+                 "PO rate", "Derived invoice rate", "PO excess", "Adjusted JOD", "PO potential JOD",
+                 "ERPNext invoice"],
+        rows=[[str(v) if v is not None else "Unknown" for v in row.values()]
+              + [links.get(row["po_number"], "Ambiguous")] for row in rows])}
+
+
+def verify_warehouse(case, doc):
+    if not case["po"].upper().startswith("CF25"):
+        return
+    rows = invoice_details.invoke({"document": case["po"]})
+    if len(rows) == 1:
+        r = rows[0]
+        if (r["po_number"] == case["po"] and r["supplier_name"] == case["supplier"]
+                and r["article_code"] == case["item"] and r["invoice_number"] == doc.get("bill_no")
+                and r["debit_note_already_raised_JOD"] == 0 and r["derived_invoice_rate"] is not None
+                and Decimal(str(r["po_total_qty"])) == case["qty"]
+                and Decimal(str(r["po_unit_value"])) == case["price"]
+                and Decimal(str(r["derived_invoice_rate"])) == case["billed"]):
+            return
+    raise ValueError("Databricks and ERPNext do not confirm one matching unadjusted invoice. Draft blocked.")
+
+
+def find_invoice():
+    api = ERPNext()
+    existing = None
+    checked = []
+    for record in api.recent("Purchase Invoice"):
+        name = record["name"]
+        result = review_invoice(api, name, True)
+        if "case" in result:
+            return result
+        if result.get("selected") and not existing:
+            existing = result
+        checked.append([name, result["reply"]["text"]])
+    if existing:
+        existing["reply"]["text"] += f"\nChecked {len(checked)} recent invoices. No new eligible draft."
+        return existing
+    return {"reply": dict(source="ERPNext", text="No eligible invoice among recent records.",
+                          columns=["Invoice", "Reason"], rows=checked)}
+
+
+def model_tool(state, name, args, selected):
+    if name == "linked_records":
+        ref = mapping.reference(state) or selected
+        if not ref and not state.get("choices"):
+            ref = args.get("document")
+        return mapping.linked(ERPNext(), ref)
+    kinds = {"list_invoices": "Purchase Invoice", "list_orders": "Purchase Order",
+             "list_receipts": "Purchase Receipt", "list_debit_notes": "Debit Note"}
+    if name in kinds:
+        return recent(kinds[name])
+    if name == "draft_totals":
+        totals = {}
+        drafts = state["drafts"]
+        for currency, amount in drafts.values():
+            totals[currency] = totals.get(currency, 0) + amount
+        return {"reply": dict(source="ERPNext", text=f"{len(drafts)} verified drafts created in this session.",
+                              columns=["Currency", "Potential recovery"],
+                              rows=[[k, f"{v:,.2f}"] for k, v in totals.items()])}
+    if name == "supplier_summary":
+        return lookup("SUPPLIER", [], False, args)
+    refs = re.findall(r"\b(?:(?:ACC-PINV|PUR-ORD|MAT-PRE)-[\w-]+|CF25[\w/-]+)",
+                      state["question"].upper())
+    ref = args.get("document") or (refs[0] if len(refs) == 1 else "")
+    if name == "overbilling_cases":
+        filters = {k: v for k, v in args.items() if k != "document"}
+        return lookup("CASES", [ref] if ref else [], False, filters)
+    if name == "invoice_details":
+        if ref.startswith("ACC-PINV-"):
+            return mapping.linked(ERPNext(), ref)
+        return warehouse_details(ref)
+    if len(refs) > 1 and not args.get("document"):
+        return {"reply": {"text": "Please review one document at a time."}}
+    if name == "investigate" and not ref and not selected:
+        return find_invoice()
+    ref = (ref or selected).upper()
+    if not ref:
+        return recent("Purchase Invoice", "Select an invoice first. ")
+    if ref.startswith("CF25") and name != "propose":
+        return warehouse_details(ref)
+    if ref.startswith("ACC-PINV-"):
+        return review_invoice(ERPNext(), ref, name in ("investigate", "propose"))
+    if ref.startswith(("PUR-ORD-", "CF25")) and name in ("investigate", "propose"):
+        return resolve_po({"requested_po": ref})
+    if ref.startswith(("PUR-ORD-", "MAT-PRE-")):
+        return rules({"question": "Review " + ref})
+    return warehouse_details(ref)
+
+
 def route(state):
+    q = state["question"].upper()
+    direct = {"LIST INVOICES": "Purchase Invoice", "SHOW INVOICES": "Purchase Invoice",
+              "SHOW PURCHASE ORDERS": "Purchase Order", "SHOW RECEIPTS": "Purchase Receipt",
+              "LIST DEBIT NOTES": "Debit Note"}
+    if q in direct:
+        return recent(direct[q])
+    if q == "FIND SINGLE-INVOICE DATABRICKS MATCHES":
+        return warehouse_details("")
+    ref = mapping.reference(state)
+    related = re.search(r"\b(CORRESPONDING|RELATED|OTHER (?:SYSTEM|DATA|SOURCE)|LINKED RECORDS?|CROSS[- ]?CHECK|MATCHING DATA)\b", q)
+    target = re.search(r"\b(DATABRICKS|ERP ?NEXT|ERP)\b", q)
+    explicit = mapping.DOCUMENT.findall(q)
+    follow = re.search(r"\b(THIS|THAT|ITS|THESE|THOSE|IT|SAME|THEM)\b", q)
+    cross = target and (explicit or follow or mapping.ORDINAL.search(q)) and (
+        not ref or (target[1] == "DATABRICKS") != ref.startswith("CF25"))
+    continuation = state.get("waiting_for_match") and (explicit or mapping.ORDINAL.search(q) or q.isdecimal())
+    related = related and (explicit or state.get("choices") or state.get("previous") or target)
+    warehouse_field = re.search(r"\b(BUYER|GRN|RECEIVED QUANTITY|PO VALUE|INVOICE QUANTITY|OVERBILLED VALUE|OVERBILLING PERCENTAGE)\b", q)
+    wants_fields = warehouse_field and (state.get("choices") or ref) and (
+        follow or explicit or mapping.ORDINAL.search(q) or re.search(r"\b(THE|WHO|WHAT)\b", q))
+    if continuation or related or cross or wants_fields or (follow and ref and ref.startswith("ACC-PINV-") and re.search(r"\b(PO|OVERBILLING)\b", q)):
+        if not ref:
+            return {"reply": dict(waiting_for_match=True, **agent.clarification(
+                "Which record should I match? Enter the document ID or choose a row, for example “the second one”."))}
+        if wants_fields and ref.startswith("CF25") and not (related or cross or continuation):
+            return lookup("CASES", [ref], False)
+        return mapping.linked(ERPNext(), ref)
+    if not explicit and mapping.ORDINAL.search(q) and state.get("choices"):
+        if not ref:
+            return mapping.unknown("I can’t identify that row. Please enter the document ID.")
+        state = {**state, "previous": ref}
+    if re.fullmatch(r"REVIEW (?:ACC-PINV|PUR-ORD|MAT-PRE)-[\w-]+", q):
+        return rules(state)
+    if re.fullmatch(r"REVIEW CF25[\w/-]+", q):
+        return warehouse_details(ref)
+    if state.get("choices") and not ref and follow and not explicit and re.search(
+            r"\b(ITS|THIS|THAT|IT|SAME)\b", q):
+        return mapping.unknown("Which record do you mean? Choose a row or give me its number.")
+    page = re.fullmatch(r"SHOW TOP PO CASES(?: PAGE ([1-9]\d{0,4}))?", q)
+    if page:
+        number = int(page[1] or 1)
+        return lookup("CASES", [], False, {"offset_rows": (number - 1) * 20, "limit": 21})
+    if q == "SHOW DEBIT NOTES":
+        return recent("Debit Note")
+    demo = re.fullmatch(r"REVIEW POC DRAFT (CF25[\w/-]+)", q)
+    if demo and poc.enabled():
+        return poc.proposal(ERPNext(), demo[1])
+    if agent.enabled():
+        return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc))
+    result = rules(state)
+    if result.get("reply", {}).get("text", "").startswith("Try "):
+        result["reply"] = agent.clarification("General answers need a configured Groq key. I can still look up invoices and overbilling cases.")
+    return result
+
+
+def rules(state):
     q = state["question"].upper()
     invoices = re.findall(r"\bACC-PINV-[\w-]+", q)
     sources = re.findall(r"\b(?:PUR-ORD|MAT-PRE)-[\w-]+", q)
@@ -88,6 +263,8 @@ def resolve_po(state):
     api = ERPNext()
     names = api.invoices_for_po(po)
     if not names:
+        if po.startswith("CF25") and poc.enabled():
+            return poc.proposal(api, po)
         return {"reply": dict(source="ERPNext", text=f"No submitted purchase invoice links to {po}. "
                               "A debit note needs a posted invoice. If this is a Databricks PO, "
                               "verify its ERPNext reference. No draft created.")}
@@ -103,22 +280,36 @@ def review_invoice(api, name, create, po=None):
     if po and (doc["name"] != name or doc["docstatus"] != 1 or doc["is_return"]
                or not any(i.get("purchase_order") == po for i in doc["items"])):
         return {"reply": {"text": f"Cannot verify {name} against {po}. No draft created."}}
-    adjustments = api.adjustments(name)
+    adjustments = [] if doc["is_return"] else api.adjustments(name)
     if adjustments:
+        explanation = ""
+        try:
+            c = compare_prices(api, name)
+            explanation = (f"\n{c['po']} / {c['receipt']} · {c['item']}\n"
+                           f"Ordered, received and invoiced {c['qty']} {c['uom']}. "
+                           f"Invoice rate {c['billed']} minus PO rate {c['price']} = "
+                           f"{c['billed'] - c['price']} per unit. Original difference "
+                           f"{c['currency']} {c['amount']:,.2f} before tax. ")
+        except (KeyError, ValueError):
+            explanation = "\nOriginal price difference could not be verified. "
         rows = []
         for ref in adjustments:
             d = api.invoice(ref["name"])
             rows.append([d["name"], "Draft" if d["docstatus"] == 0 else "Submitted",
                          d["currency"], f"{d['grand_total']:,.2f}"])
         return {"selected": name, "reply": dict(source="ERPNext", text=(f"{po} → " if po else "") + describe(doc) + "\nThis invoice already has a debit note. "
-                              "A second draft is blocked.", columns=["Debit note", "State", "Currency", "Amount"],
+                              "A second draft is blocked." + explanation, columns=["Debit note", "State", "Currency", "Amount"],
                               rows=rows, link=api.link(rows[0][0]))}
     if doc["is_return"]:
-        return {"reply": dict(source="ERPNext", text=f"{name} · Debit note against "
+        if not doc.get("return_against") and (doc.get("bill_no") or "").startswith("POC-"):
+            return {"selected": name, "reply": dict(source="ERPNext", link=api.link(name),
+                                  text=describe(doc) + "\n" + doc["remarks"])}
+        return {"selected": name, "reply": dict(source="ERPNext", text=f"{name} · Debit note against "
                               f"{doc['return_against']} · {doc['currency']} {doc['grand_total']:,.2f}",
                               link=api.link(name))}
     try:
         case = investigate(api, name)
+        verify_warehouse(case, doc)
     except (KeyError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) else "Missing linked PO or receipt details."
         return {"reply": dict(source="ERPNext", text=describe(doc) + "\nDraft unavailable. " + reason,
@@ -133,7 +324,7 @@ def review_invoice(api, name, create, po=None):
         f"Potential recovery: {case['currency']} {case['amount']:,.2f}. "
         "Say “create a debit note” to review a proposal.")}
 
-def lookup(q, orders, debit):
+def lookup(q, orders, debit, filters=None):
     if debit:
         return recent("Debit Note")
     if "INVOICE" in q and not re.search("OVERBILL|OVERCHARG", q):
@@ -143,17 +334,23 @@ def lookup(q, orders, debit):
     if not orders and ("PURCHASE ORDER" in q or "ERPNEXT" in q and "PO" in q):
         return recent("Purchase Order")
     if orders or re.search(r"\b(POs?|ORDERS?|CASES?)\b", q, re.I):
-        cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None, "limit": 20})
+        cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None, "limit": 20, **(filters or {})})
+        next_page = filters["offset_rows"] // 20 + 2 if filters and "offset_rows" in filters and len(cases) > 20 else None
+        cases = cases[:20]
         return {"selected": orders[0] if orders and cases else "",
-                "reply": dict(source="Databricks", selectable=True, text="Up to 20 CF25 cases ranked by potential recovery."
+                "reply": dict(source="Databricks", selectable=True, poc=poc.enabled(), next_page=next_page,
+                              drafts=poc.links([r["po_number"] for r in cases]),
+                              text="CF25 cases ranked by net potential recovery. Scroll across for all 13 fields."
                               if cases else "No matching CF25 cases.",
-                              columns=["PO", "Supplier", "Excess", "Potential JOD"],
-                              rows=[[r["po_number"], r["supplier_name"], f"{r['overbilling_pct']}%",
-                                     f"{r['net_potential_recovery_JOD']:,.2f}"] for r in cases])}
+                              columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty", "PO value",
+                                       "GRN qty", "Invoice value", "Invoice qty", "Excess", "Excess %",
+                                       "Overbilled JOD", "Already raised JOD"],
+                              rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
+                                     *[str(r[k]) for k in poc.FIELDS[1:-1]]] for r in cases])}
     if re.search(r"SUPPLIER|VENDOR|(?:OVER|POWER)[ -]*BILL|OVERCHARG|RECOVER", q):
-        data = supplier_summary.invoke({})
+        data = supplier_summary.invoke(filters or {})
         return {"reply": dict(source="Databricks",
-                              text=f"{len(data)} supplier groups with potential overbilling. "
+                              text=f"Showing {len(data)} ranked supplier groups with potential overbilling. "
                               "CF25 orders only · matched quantities · over 1% above PO value.",
                               columns=["Supplier", "POs", "Potential JOD"],
                               rows=[[r["supplier_name"], r["orders"], f"{r['recovery']:,.2f}"] for r in data])}
@@ -163,19 +360,31 @@ def lookup(q, orders, debit):
 
 def approval(state):
     c = state["case"]
+    if c.get("poc"):
+        choice = interrupt(dict(source="ERPNext · POC", text=poc.preview(c)))
+        if choice != "approve":
+            return {"reply": {"text": "Rejected. No draft created."}}
+        return {"reply": poc.create(ERPNext(), c, approved=True)}
+    finance = state.get("finance", "")
     choice = interrupt(dict(source="ERPNext", text=(
         f"{c['supplier']} · {c['invoice']} · {c['item']}\n{c['po']} / {c['receipt']}\n"
         f"{c['qty']} {c['uom']} × ({c['billed']} invoiced − {c['price']} agreed) = "
         f"{c['currency']} {c['amount']:,.2f} potential recovery.\n"
         "Confirm the PO price, supplier agreement and no prior adjustment. "
         "Approval creates one unposted draft with no stock movement. "
-        "Choose Approve or Reject within 10 minutes.")))
+        "Choose Approve or Reject within 10 minutes."
+        + (f" Approval also emails the verified draft to Finance test recipient {finance}." if finance else ""))))
     if choice != "approve":
         return {"reply": {"text": "Rejected. No draft created."}}
-    result = create_draft(ERPNext(), c, approved=True)
+    api = ERPNext()
+    if c["po"].upper().startswith("CF25"):
+        verify_warehouse(c, api.invoice(c["invoice"]))
+    result = create_draft(api, c, approved=True)
     text, _, link = result.partition(" | ")
+    status, preview = email.notify(c, text, link, finance)
     return {"reply": dict(source="ERPNext", text=f"{text} for {c['invoice']} · "
-                          f"{c['currency']} {c['amount']:,.2f} potential recovery. No stock update.", link=link)}
+                          f"{c['currency']} {c['amount']:,.2f} potential recovery. No stock update. {status}",
+                          link=link, preview=preview)}
 
 
 def build():
@@ -193,10 +402,81 @@ def build():
     return graph.compile(checkpointer=InMemorySaver())
 
 
+@app.get("/mode")
+def mode():
+    return {"mode": f"Groq · {agent.MODEL}" if agent.enabled() else "Keyword mode · no Groq key",
+            "transcription": agent.enabled(), "quota": agent.quota}
+
+
+@app.post("/transcribe")
+def transcribe():
+    if not session.get("sid") or request.headers.get("X-Local-Chat") != "1":
+        abort(403)
+    if not agent.enabled():
+        return {"error": "Voice transcription needs a Groq API key."}, 503
+    formats = {"audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg"}
+    if request.mimetype not in formats:
+        abort(415)
+    request.max_content_length = 16 * 1024 * 1024
+    audio = request.get_data(cache=False)
+    if not audio:
+        abort(400)
+    try:
+        return {"text": agent.transcribe(audio, request.mimetype, formats[request.mimetype])}
+    except agent.ModelError as exc:
+        return {"error": str(exc)}, 502
+
+
 @app.get("/")
 def index():
     session.setdefault("sid", secrets.token_hex())
-    return app.send_static_file("index.html")
+    response = app.send_static_file("index.html")
+    if not request.cookies.get("chat_owner"):
+        response.set_cookie("chat_owner", secrets.token_hex(), httponly=True,
+                            samesite="Strict", max_age=31536000)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def archive_owner():
+    token = request.cookies.get("chat_owner", "")
+    if not session.get("sid") or not re.fullmatch("[0-9a-f]{64}", token) or request.headers.get("X-Local-Chat") != "1":
+        abort(403)
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@app.get("/history")
+def history_index():
+    return {"chats": history.chats(archive_owner())}
+
+
+@app.route("/history/<thread>", methods=["GET", "DELETE"])
+def history_thread(thread):
+    owner = archive_owner()
+    sid = (session["sid"], thread)
+    with lock:
+        pending.pop(sid, None)
+        conversations.pop(sid, None)
+        if request.method == "DELETE":
+            history.delete(owner, thread)
+            return {"deleted": True}
+    return {"turns": history.read(owner, thread)}
+
+
+def remember(memory, question, reply, selected):
+    memory["selected"] = selected
+    memory["waiting_for_match"] = reply.get("waiting_for_match", False)
+    if "rows" in reply:
+        memory["choices"] = list(dict.fromkeys(
+            str(row[0]) for row in reply["rows"] if row and re.fullmatch(
+                r"(?:(?:ACC-PINV|PUR-ORD|MAT-PRE)-[\w-]+|CF25[\w/-]+)", str(row[0]))))
+    elif selected:
+        memory["choices"] = []
+    memory["turns"].append([
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": agent.facts(reply)[:1800] + " " + reply.get("summary", "")[:500]},
+    ])
+    memory["turns"] = memory["turns"][-8:]
 
 
 @app.post("/chat")
@@ -206,13 +486,48 @@ def chat():
     body = request.get_json()
     if not isinstance(body, dict):
         abort(400)
+    thread = body.get("thread", "")
+    if not isinstance(thread, str) or (thread and not re.fullmatch("[0-9a-f-]{36}", thread)):
+        abort(400)
+    owner = archive_owner() if thread else None
+    sid = (session["sid"], thread) if thread else session["sid"]
+    if "email_id" in body:
+        if not isinstance(body["email_id"], str) or body.get("decision") not in ("approve", "reject"):
+            abort(400)
+        with lock:
+            memory = conversations.get(sid, {})
+            if not body["email_id"] or memory.get("email_id") != body["email_id"] or memory["until"] <= monotonic():
+                return {"text": "Email approval expired or already handled."}
+            memory.pop("email_id")
+            preview = memory.pop("preview")
+        if body["decision"] == "reject":
+            return {"text": "Email discarded. The draft is unchanged."}
+        try:
+            email.send("SUPPLIER", **preview)
+            return {"text": "Internal supplier test email accepted by SMTP."}
+        except Exception:
+            return {"text": "Email delivery unconfirmed. Check the test mailbox. The draft is unchanged."}
     if "decision" in body:
         if body["decision"] not in ("approve", "reject") or not isinstance(body.get("id"), str):
             abort(400)
     elif not isinstance(body.get("question"), str) or not body["question"].strip():
         abort(400)
-    sid = session["sid"]
     with lock:
+        for key, old in list(conversations.items()):
+            if old["expiry"] <= monotonic():
+                conversations.pop(key)
+        if sid not in conversations:
+            memory = {"turns": [], "drafts": {}, "selected": "", "choices": []}
+            if thread:
+                for t in history.read(owner, thread, recent=True):
+                    remember(memory, t["question"], t["reply"], t["selected"])
+            conversations[sid] = memory
+        memory = conversations[sid]
+        memory["expiry"] = monotonic() + 3600
+        if body.get("reset") is True and "decision" not in body:
+            pending.pop(sid, None)
+            conversations.pop(sid, None)
+            return {"text": "Chat cleared."}
         for key, (_, _, expiry) in list(pending.items()):
             if expiry <= monotonic():
                 del pending[key]
@@ -224,17 +539,40 @@ def chat():
         else:
             pending.pop(sid, None)
             graph, token = build(), secrets.token_hex()
-            data = {"question": body["question"].strip(), "previous": session.pop("selected", "")}
+            data = {"question": body["question"].strip(), "previous": memory["selected"],
+                    "waiting_for_match": memory.get("waiting_for_match", False),
+                    "choices": memory["choices"],
+                    "history": [m for turn in memory["turns"] for m in turn],
+                    "drafts": dict(memory["drafts"]), "finance": email.recipient("FINANCE")}
     try:
         result = graph.invoke(data, {"configurable": {"thread_id": token}})
-        if result.get("__interrupt__"):
-            with lock:
+        with lock:
+            if result.get("__interrupt__"):
                 pending[sid] = graph, token, monotonic() + 600
-            return {**result["__interrupt__"][0].value, "id": token}
-        if result.get("selected"):
-            session["selected"] = result["selected"]
-        return result["reply"]
+                reply = {**result["__interrupt__"][0].value, "id": token}
+            else:
+                reply = result["reply"]
+            case = result.get("case")
+            memory["selected"] = case["invoice"] if case else result.get("selected", "")
+            if case and body.get("decision") == "approve" and reply.get("link"):
+                memory["drafts"][case["invoice"]] = (case["currency"], case["amount"])
+                if reply.get("preview", {}).get("address"):
+                    reply["email_id"] = secrets.token_hex()
+                    memory.update(email_id=reply["email_id"], preview=reply["preview"], until=monotonic()+600)
+            question = body.get("question") or body["decision"]
+            remember(memory, question, reply, memory["selected"])
+            if thread:
+                try:
+                    history.save(owner, thread, question, reply, memory["selected"])
+                except Exception:
+                    reply["warning"] = "This exchange could not be saved locally."
+            return reply
+    except agent.ModelError as exc:
+        return {"source": "Groq", "text": str(exc) + " No draft created."}
     except (RuntimeError, ValueError) as exc:
+        if str(exc) == "ERPNext GET failed (HTTP 404)" and "decision" not in body:
+            return dict(source="ERPNext", **agent.clarification(
+                "I couldn’t find that record in ERPNext. Could you check the document number?"))
         if ("decision" in body or "ACC-PINV-" in body.get("question","").upper()
                 or str(exc).startswith(("ERPNext", "Too many linked"))):
             return {"text": str(exc)}

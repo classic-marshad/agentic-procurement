@@ -29,7 +29,7 @@ class PurchaseOrderFlow(unittest.TestCase):
         self.docs = {PO: s.po, "GR-1": s.receipt, INV: s.original}
         self.matches = [INV]
         self.posts = []
-        self.enterContext(patch.dict("os.environ", ERPNEXT_BASE_URL="http://localhost:8080",
+        self.enterContext(patch.dict("os.environ", GROQ_API_KEY="", SMTP_HOST="", ERPNEXT_BASE_URL="http://localhost:8080",
                                      ERPNEXT_API_KEY="test", ERPNEXT_API_SECRET="test"))
         self.enterContext(patch("requests.Session.request", side_effect=self.transport))
 

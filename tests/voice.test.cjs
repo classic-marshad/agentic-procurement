@@ -5,6 +5,19 @@ const vm = require('node:vm')
 
 function page(supported=true){
   let recognition
+  let now=0,id=0
+  const timers=new Map()
+  function tick(ms){
+    const end=now+ms
+    while(timers.size){
+      const [key,next]=[...timers].sort((a,b)=>a[1].at-b[1].at)[0]
+      if(next.at>end)break
+      timers.delete(key)
+      now=next.at
+      next.fn()
+    }
+    now=end
+  }
   class Speech {
     start(){ recognition=this; this.onstart() }
     stop(){ this.onend() }
@@ -12,17 +25,18 @@ function page(supported=true){
   }
   const input={value:'',maxLength:500,focus(){}}, submit={}, status={textContent:'Privacy notice'}
   const mic={setAttribute(){},querySelector(){return {}}}
-  const form={querySelector:s=>s==='input'?input:submit}
+  const form={querySelector:s=>s==='textarea'?input:submit}
   const elements={'#mic':mic,'#voiceStatus':status,form,input}
   const context=vm.createContext({
     window:{webkitSpeechRecognition:supported?Speech:null,addEventListener(){}},
     document:{querySelector:s=>elements[s],querySelectorAll:()=>[]},
-    setTimeout:()=>1,clearTimeout(){}
+    setTimeout(fn,ms){timers.set(++id,{fn,at:now+ms});return id},
+    clearTimeout(key){timers.delete(key)},clearInterval(){}
   })
   for(const file of ['voice','chat']){
     vm.runInContext(fs.readFileSync('static/'+file+'.js','utf8'),context)
   }
-  return {input,mic,status,submit,form,context,start(){mic.onclick();return recognition}}
+  return {input,mic,status,submit,form,context,tick,get current(){return recognition},start(){mic.onclick();return recognition}}
 }
 
 test('appends editable speech, stops without sending and ignores late events',()=>{
@@ -54,7 +68,39 @@ test('voice cannot authorize a draft',()=>{
   const p=page()
   vm.runInContext("pendingId='test';send=()=>{throw Error('unexpected request')}",p.context)
   const mic=p.start()
-  mic.speak('approve'); mic.onend()
+  mic.speak('approve'); p.tick(5000)
   p.form.onsubmit({preventDefault(){}})
   assert.match(p.status.textContent,/button/)
+})
+
+test('continuous speech resets five-second silence and survives browser endpointing',()=>{
+  const p=page()
+  const first=p.start()
+  assert.equal(first.continuous,true)
+  p.tick(4500)
+  first.speak('show')
+  first.onend()
+  p.tick(4000)
+  assert.notEqual(p.current,first)
+  p.current.speak('orders')
+  p.tick(4999)
+  assert.equal(p.submit.disabled,true)
+  p.tick(1)
+  assert.equal(p.submit.disabled,false)
+  assert.equal(p.input.value,'show orders')
+})
+
+test('formats answers safely and shows a working status',()=>{
+  const {context}=page(false)
+  const tags=[]
+  context.document.createElement=localName=>{
+    tags.push(localName)
+    return {localName,append(){},setAttribute(){}}
+  }
+  const box={append(){}}
+  context.renderAnswer(box,'## Result\n- **One**\n- Two\n| A | B |\n| --- | --- |\n| 1 | 2 |\n<img src=x>')
+  for(const tag of ['h2','ul','strong','table','th','td'])assert.ok(tags.includes(tag))
+  assert.ok(!tags.includes('img'))
+  context.working(box,{question:'Hello'})
+  assert.equal(tags.filter(t=>t==='i').length,3)
 })

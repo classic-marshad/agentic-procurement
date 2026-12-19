@@ -19,6 +19,7 @@ WITH base AS (
       AND grn_qty = invoice_quantity
       AND invoice_value > po_total_value * 1.01
       AND (:po_number = '' OR po_number = :po_number)
+      AND contains(lower(supplier_name), lower(:supplier))
 )
 SELECT
     po_number,
@@ -43,8 +44,8 @@ WHERE (invoice_value - po_total_value) * fx_to_jod
 """
 
 OVERBILLING_SQL = _CASES + """
-ORDER BY net_potential_recovery_JOD DESC
-LIMIT :limit
+ORDER BY net_potential_recovery_JOD DESC, po_number, supplier_name
+LIMIT :limit OFFSET :offset_rows
 """
 
 SUPPLIER_SQL = f"""
@@ -53,4 +54,30 @@ SELECT supplier_name, COUNT(DISTINCT po_number) AS orders,
 FROM ({_CASES}) AS candidates
 GROUP BY supplier_name
 ORDER BY recovery DESC, supplier_name
+LIMIT :limit
+"""
+
+DETAIL_SQL = f"""
+WITH cases AS ({_CASES}),
+lines AS (
+    SELECT p.*, COUNT(*) OVER (PARTITION BY p.po_number) AS line_count
+    FROM dbw_lakehouse_we_uat.platinum.vw_rpt_purchase_report p
+    WHERE p.po_number IN (SELECT po_number FROM cases)
+)
+SELECT c.po_number, c.supplier_name, p.invoice_number, p.grn_number, p.article_code,
+       c.po_total_qty, c.grn_qty, c.invoice_quantity, p.po_unit_value,
+       CASE WHEN p.line_count = 1 AND p.supplier_name = c.supplier_name
+                 AND p.invoice_qty = c.invoice_quantity AND p.grn_received_units = c.grn_qty
+                 AND p.po_ordered_units = c.po_total_qty AND p.po_total_value = c.po_total_value
+                 AND p.invoice_number IS NOT NULL AND p.grn_number IS NOT NULL
+                 AND p.po_unit_value * c.po_total_qty = c.po_total_value
+            THEN round(c.invoice_value / c.invoice_quantity, 6) END AS derived_invoice_rate,
+       c.overbilled_value, c.debit_note_already_raised_JOD, c.net_potential_recovery_JOD
+FROM cases c LEFT JOIN lines p ON c.po_number = p.po_number
+WHERE :invoice = '' OR p.invoice_number = :invoice
+QUALIFY (:po_number <> '' OR :invoice <> '' OR
+         (derived_invoice_rate > po_unit_value AND debit_note_already_raised_JOD = 0
+          AND count(*) OVER (PARTITION BY c.po_number) = 1))
+ORDER BY c.net_potential_recovery_JOD DESC
+LIMIT 20
 """

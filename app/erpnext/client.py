@@ -15,6 +15,10 @@ class ERPNext:
         if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
             raise ValueError("Remote ERPNext connections require HTTPS")
         self.session = requests.Session()
+        self.transport = self.base
+        if parsed.hostname == "localhost" and parsed.scheme == "http":
+            self.transport = self.base.replace("http://localhost", "http://127.0.0.1", 1)
+            self.session.headers["Host"] = parsed.netloc
         self.session.headers["Authorization"] = (
             f"token {os.environ['ERPNEXT_API_KEY']}:{os.environ['ERPNEXT_API_SECRET']}"
         )
@@ -22,7 +26,7 @@ class ERPNext:
     def request(self, path, **kwargs):
         method = "POST" if "json" in kwargs else "GET"
         response = self.session.request(
-            method, f"{self.base}/api/resource/{path}", timeout=15,
+            method, f"{self.transport}/api/resource/{path}", timeout=15,
             allow_redirects=False, **kwargs
         )
         if not 200 <= response.status_code < 300:
@@ -31,6 +35,27 @@ class ERPNext:
 
     def invoice(self, name):
         return self.request("Purchase Invoice/" + quote(name, safe=""))
+
+    def supplier_id(self, supplier_name):
+        rows = self.request("Supplier", params={
+            "filters": json.dumps([["supplier_name", "=", supplier_name]]),
+            "fields": '["name","supplier_name","disabled"]', "limit_page_length": 2,
+        })
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0]["supplier_name"].strip().casefold() != supplier_name.casefold():
+            raise ValueError("ERPNext supplier match is ambiguous. Check the supplier master.")
+        if rows[0]["disabled"]:
+            raise ValueError("ERPNext supplier is disabled. Draft blocked.")
+        return rows[0]["name"]
+
+    def create_supplier(self, supplier_name):
+        supplier = self.request("Supplier", json={
+            "doctype": "Supplier", "supplier_name": supplier_name, "supplier_type": "Company"
+        })
+        if self.supplier_id(supplier_name) != supplier["name"]:
+            raise RuntimeError("ERPNext supplier could not be verified. No draft created.")
+        return supplier["name"]
 
     def invoices_for_po(self, po):
         """Filter on invoice lines, even when the PO predates the recent list."""
@@ -54,7 +79,7 @@ class ERPNext:
             filters.append(["is_return", "=", int(kind == "Debit Note")])
         return self.request(resource, params={
             "filters": json.dumps(filters),
-            "fields": json.dumps(["name", "supplier", "status", "currency", "grand_total"]),
+            "fields": json.dumps(["name", "supplier", "supplier_name", "status", "currency", "grand_total"]),
             "order_by": "modified desc", "limit_page_length": 20,
         })
 

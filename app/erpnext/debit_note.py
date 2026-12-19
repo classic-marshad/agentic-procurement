@@ -11,6 +11,13 @@ def require(condition, message):
 
 
 def investigate(api, name):
+    case = compare_prices(api, name)
+    require(not api.adjustments(name), "Existing debit note found. No new draft allowed.")
+    return case
+
+
+def compare_prices(api, name):
+    """Explain a historical variance even when an adjustment already exists."""
     invoice = api.invoice(name)
     require(invoice["name"] == name and not invoice["is_return"], "Invalid source invoice")
     require(len(invoice["items"]) == 1, "Demo requires one invoice line")
@@ -36,7 +43,6 @@ def investigate(api, name):
     require(invoice["grand_total"] == invoice["net_total"] == qty * billed
             and po["net_total"] == qty * price and not invoice.get("taxes")
             and not invoice.get("discount_amount"), "Expected untaxed, undiscounted demo")
-    require(not api.adjustments(name), "Existing debit note found. No new draft allowed.")
     return dict(invoice=name, supplier=invoice["supplier"], company=invoice["company"],
                 currency=invoice["currency"], po=po["name"], receipt=receipt["name"],
                 item=item["item_code"], line=item["name"], uom=item["uom"],

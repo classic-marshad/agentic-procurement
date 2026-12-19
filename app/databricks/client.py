@@ -1,6 +1,6 @@
 from databricks import sql
 from app.config import get_databricks_config
-from app.databricks.queries import OVERBILLING_SQL, SUPPLIER_SQL
+from app.databricks.queries import OVERBILLING_SQL, SUPPLIER_SQL, DETAIL_SQL
 from langchain_core.tools import tool
 
 
@@ -66,7 +66,8 @@ def test_overbilling_table_access():
 
 
 @tool
-def get_overbilling_cases(po_number: str | None = None, limit: int = 5) -> list[dict]:
+def get_overbilling_cases(po_number: str | None = None, limit: int = 5, supplier: str = "",
+                          offset_rows: int = 0) -> list[dict]:
     """
     Retrieve supplier overbilling cases from Databricks.
 
@@ -74,13 +75,22 @@ def get_overbilling_cases(po_number: str | None = None, limit: int = 5) -> list[
     Returns potential recovery amounts in JOD.
     """
 
-    return query(OVERBILLING_SQL, {"po_number": po_number or "", "limit": limit})
+    return query(OVERBILLING_SQL, {"po_number": po_number or "", "limit": limit,
+                                   "supplier": supplier, "offset_rows": offset_rows})
 
 
 @tool
-def supplier_summary() -> list[dict]:
+def supplier_summary(supplier: str = "", limit: int = 20) -> list[dict]:
     """List suppliers with potential recovery across all qualifying CF25 rows."""
-    return query(SUPPLIER_SQL, {"po_number": ""})
+    return query(SUPPLIER_SQL, {"po_number": "", "supplier": supplier, "limit": limit})
+
+
+@tool
+def invoice_details(document: str) -> list[dict]:
+    """Read AP and purchase report evidence for a CF25 PO or invoice."""
+    po = document.upper().startswith("CF25")
+    return query(DETAIL_SQL, {"po_number": document if po else "",
+                              "invoice": "" if po else document, "supplier": ""})
 
 
 def query(statement, params):
