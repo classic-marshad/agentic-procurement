@@ -1,5 +1,7 @@
 # Procurement chat
 
+For the full business and technical explanation, see [Procurement AI: complete project guide](PROJECT_GUIDE.md).
+
 Run `.\.venv\Scripts\python.exe chat.py` and open http://127.0.0.1:8941.
 The header shows the active mode. With an empty `GROQ_API_KEY`, chat uses keyword rules.
 
