@@ -80,7 +80,49 @@ const UI=(()=>{
     root.dataset.theme=root.dataset.theme==='dark'?'light':'dark'
     try{localStorage.setItem('theme',root.dataset.theme)}catch{}
   })
-  q('#ptoggle')?.addEventListener('click',()=>q('#app').classList.toggle('nopanel'))
+  const agentPanel=q('.panel'),panelButton=q('#ptoggle'),appShell=q('#app')
+  const smallScreen=matchMedia('(max-width:820px)')
+  const closeAgentPanel=agentPanel?document.createElement('button'):null
+  if(closeAgentPanel){
+    closeAgentPanel.type='button'
+    closeAgentPanel.className='agent-panel-close'
+    closeAgentPanel.textContent='×'
+    closeAgentPanel.setAttribute('aria-label','Close agent panel')
+    agentPanel.prepend(closeAgentPanel)
+  }
+  function panelOpen(){return appShell?(smallScreen.matches?appShell.classList.contains('panel-open'):!appShell.classList.contains('nopanel')):false}
+  function setPanelOpen(open){
+    if(!appShell || !agentPanel || !panelButton)return
+    const chatPane=q('.chat-pane')
+    if(smallScreen.matches){
+      appShell.classList.toggle('panel-open',open)
+      appShell.classList.remove('nopanel')
+      if(chatPane)chatPane.inert=open
+    }else{
+      appShell.classList.toggle('nopanel',!open)
+      appShell.classList.remove('panel-open')
+      if(chatPane)chatPane.inert=false
+    }
+    agentPanel.inert=!open
+    panelButton.setAttribute('aria-expanded',String(open))
+    panelButton.setAttribute('aria-label',open?'Hide agent panel':'Show agent panel')
+    panelButton.title=open?'Hide agent panel':'Show agent panel'
+  }
+  setPanelOpen(!smallScreen.matches)
+  panelButton?.addEventListener('click',()=>{
+    if(smallScreen.matches && !panelOpen() && typeof closeSidebar==='function')closeSidebar()
+    setPanelOpen(!panelOpen())
+    if(smallScreen.matches && panelOpen())closeAgentPanel?.focus()
+  })
+  closeAgentPanel?.addEventListener('click',()=>{setPanelOpen(false);panelButton.focus()})
+  smallScreen.addEventListener?.('change',()=>setPanelOpen(!smallScreen.matches))
+  addEventListener('pointerdown',e=>{
+    if(smallScreen.matches && panelOpen() && !agentPanel.contains(e.target) && !panelButton.contains(e.target))setPanelOpen(false)
+  })
+  addEventListener('keydown',e=>{
+    if(e.key==='Escape' && smallScreen.matches && panelOpen()){setPanelOpen(false);panelButton.focus()}
+  })
+  function openAgentPanel(){if(!smallScreen.matches)setPanelOpen(true)}
   /* sidebar toggle — only if history.js does not already own it */
   addEventListener('DOMContentLoaded',()=>{
     if(typeof closeSidebar==='function')return
@@ -89,7 +131,7 @@ const UI=(()=>{
     })
     q('#scrim')?.addEventListener('click',()=>document.body.classList.remove('sidebar-open'))
   })
-  return {ROBOT,live,setState,avatar,steps,resetPanel,showBar,hideBar}
+  return {ROBOT,live,setState,avatar,steps,resetPanel,showBar,hideBar,openAgentPanel}
 })()
 
 /* ---------- original app logic ---------- */
@@ -471,6 +513,7 @@ async function send(body,label){
   UI.live.add(avatar)
   UI.setState('thinking')
   UI.resetPanel()
+  if(body.reset)UI.openAgentPanel()
   const stopProgress=watchProgress(body.request_id,working(box))
   main.scrollTop=main.scrollHeight
   if(body.question && !body.reset && document.querySelector('#chatTitle')?.textContent==='New conversation')setChatTitle(label.slice(0,70))
