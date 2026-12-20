@@ -56,6 +56,13 @@ class PocTests(unittest.TestCase):
         self.assertIn("expired", self.send(id=result["id"], decision="approve")["text"])
         self.model.assert_not_called()
 
+    def test_create_phrase_opens_poc_approval_without_model(self):
+        result = self.send(question="Create a debit note for " + self.po)
+        self.assertIn("id", result)
+        self.assertIn(self.po, result["text"])
+        self.model.assert_not_called()
+        self.api.create_supplier.assert_not_called()
+
     def test_new_supplier_only_after_approval(self):
         self.api.supplier_id.return_value = None
         self.api.create_supplier.return_value = "SUP-001"

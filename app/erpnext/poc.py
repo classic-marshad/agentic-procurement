@@ -130,6 +130,6 @@ def create(api, case, *, approved=False):
             ref = api.link(name) if name else payload["bill_no"]
             reason = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
             raise RuntimeError(f"ERPNext POC draft unconfirmed. Check {ref} before retrying. {reason}") from exc
-        return dict(source="ERPNext", link=api.link(name),
+        return dict(source="ERPNext", link=api.link(name), draft_ref=name,
                     text=f"Verified standalone POC draft {name} for {po} · {case['supplier']}. "
                          f"JOD {case['amount']:,.2f} potential recovery. Unposted, no stock movement or email.")

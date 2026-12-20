@@ -2,13 +2,22 @@ const form=document.querySelector('form'), input=form.querySelector('textarea')
 const messages=document.querySelector('#messages'), main=document.querySelector('main')
 let busy=false, pendingId=null
 let thread
-const modeLabel=document.querySelector('#usage')
+const modeLabel=document.querySelector('#modeLabel')
 if(modeLabel)fetch('/mode').then(res=>res.json()).then(data=>{
-  modeLabel.textContent=data.transcription?'Groq usage':'Keyword mode'
+  modeLabel.textContent=data.transcription?'Groq configured':'Keyword mode'
   modeLabel.title=data.mode
+  document.querySelector('.status-dot')?.classList.toggle('offline',!data.transcription)
   voice.configure(data.transcription)
-}).catch(()=>{modeLabel.textContent='Mode unavailable'})
+}).catch(()=>{modeLabel.textContent='Connection unavailable';document.querySelector('.status-dot')?.classList.add('offline')})
 const voice=setupVoice(input,form.querySelector('.primary'))
+const sendButton=form.querySelector('.primary'), jump=document.querySelector('#jumpLatest')
+const nearBottom=()=>main && main.scrollHeight-main.scrollTop-main.clientHeight<130
+const updateJump=()=>{if(jump)jump.hidden=nearBottom() || !document.body.classList.contains('chatting')}
+if(main?.addEventListener)main.addEventListener('scroll',updateJump,{passive:true})
+if(jump)jump.onclick=()=>main.scrollTo({top:main.scrollHeight,behavior:'smooth'})
+function syncSubmit(){sendButton.disabled=busy || voice.listening || !input.value.trim()}
+input.addEventListener?.('input',syncSubmit)
+function setChatTitle(value){const title=document.querySelector('#chatTitle');if(title)title.textContent=value || 'New chat'}
 function add(parent,tag,text='',cls=''){
   const el=document.createElement(tag)
   el.textContent=text
@@ -16,13 +25,44 @@ function add(parent,tag,text='',cls=''){
   parent.append(el)
   return el
 }
+async function copyText(value,button,label){
+  try{
+    if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(value)
+    else{
+      const temporary=document.createElement('textarea')
+      temporary.value=value
+      temporary.style.position='fixed'
+      temporary.style.opacity='0'
+      document.body.append(temporary)
+      temporary.select()
+      let copied=false
+      try{copied=document.execCommand('copy')}finally{temporary.remove()}
+      if(!copied)throw Error('Clipboard unavailable')
+    }
+    button.textContent='Copied'
+    setTimeout(()=>button.textContent=label,1800)
+  }catch{button.textContent='Copy unavailable'}
+}
 // Model output is untrusted. Only create known elements and text nodes.
 function inline(parent,text){
-  for(const part of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)){
-    if(part.startsWith('**') && part.endsWith('**') && part.length>4)add(parent,'strong',part.slice(2,-2))
-    else if(part.startsWith('`') && part.endsWith('`') && part.length>2)add(parent,'code',part.slice(1,-1))
-    else parent.append(part)
+  const marks=/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g
+  let cursor=0,match
+  while((match=marks.exec(text))){
+    if(match.index>cursor)parent.append(text.slice(cursor,match.index))
+    const part=match[0]
+    if(part.startsWith('**'))add(parent,'strong',part.slice(2,-2))
+    else if(part.startsWith('*'))add(parent,'em',part.slice(1,-1))
+    else if(part.startsWith('`'))add(parent,'code',part.slice(1,-1))
+    else{
+      const link=part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/)
+      const anchor=add(parent,'a',link[1])
+      anchor.href=link[2]
+      anchor.target='_blank'
+      anchor.rel='noopener noreferrer'
+    }
+    cursor=marks.lastIndex
   }
+  if(cursor<text.length)parent.append(text.slice(cursor))
 }
 function renderAnswer(parent,text){
   const root=add(parent,'div','','answer')
@@ -41,9 +81,15 @@ function renderAnswer(parent,text){
     list=null
     if(!line)continue
     if(line.startsWith('```')){
+      const language=line.slice(3).trim().slice(0,24)
       const code=[]
       while(++i<lines.length && !lines[i].trim().startsWith('```'))code.push(lines[i])
-      add(root,'pre',code.join('\n'))
+      const head=add(root,'div','','code-head')
+      add(head,'span',language || 'Code')
+      const copy=add(head,'button','Copy code')
+      copy.type='button'
+      copy.onclick=()=>copyText(code.join('\n'),copy,'Copy code')
+      add(add(root,'pre'),'code',code.join('\n'))
     }else if(line.includes('|') && lines[i+1]?.includes('|') && cells(lines[i+1]).every(v=>/^:?-{3,}:?$/.test(v))){
       const table=add(add(root,'div','','grid'),'table')
       const row=(s,tag)=>{
@@ -55,6 +101,10 @@ function renderAnswer(parent,text){
       while(lines[i+1]?.includes('|'))row(lines[++i],'td')
     }else if(/^#{1,6}\s/.test(line)){
       inline(add(root,line.startsWith('###')?'h3':'h2'),line.replace(/^#+\s+/,''))
+    }else if(/^>\s?/.test(line)){
+      inline(add(root,'blockquote'),line.replace(/^>\s?/,''))
+    }else if(/^(?:-{3,}|\*{3,})$/.test(line)){
+      add(root,'hr')
     }else inline(add(root,'p'),line)
   }
 }
@@ -94,20 +144,22 @@ function show(box,r,archived=false){
       const tr=add(table,'tr')
       row.forEach((value,i)=>{
         if(i===0 && r.selectable){
-          const review=add(add(tr,'td'),'button',value)
+          const cell=add(tr,'td')
+          const review=add(cell,'button',value)
           review.onclick=()=>send({question:'Review '+value},'Review '+value)
+          const actions=add(cell,'div','','cell-actions')
           const link=r.drafts?.[value]
           if(link && /^https?:\/\//i.test(link)){
-            const open=add(review.parentElement,'a','Open in ERPNext')
+            const open=add(actions,'a','Open ERPNext')
             open.href=link
             open.target='_blank'
             open.rel='noopener noreferrer'
           }else if(r.poc && !archived){
-            const draft=add(review.parentElement,'button','Review POC draft','primary')
+            const draft=add(actions,'button','Review POC draft','primary')
             draft.onclick=()=>send({question:'Review POC draft '+value},'Review POC draft for '+value)
           }
           if(/^(CF25|ACC-PINV-|MAT-PRE-)/i.test(value)){
-            const match=add(review.parentElement,'button',value.startsWith('CF25')?'Check ERPNext':'Check Databricks')
+            const match=add(actions,'button',value.startsWith('CF25')?'Check ERPNext':'Check Databricks')
             match.onclick=()=>send({question:'Show corresponding data for '+value},match.textContent+' · '+value)
           }
         }else add(tr,'td',value)
@@ -129,9 +181,34 @@ function show(box,r,archived=false){
     btn.onclick=()=>send({question:'Create a debit note for '+r.prepare},'Create a debit note for '+r.prepare)
   }
   if(r.preview){
-    add(box,'b','Supplier email preview · internal test only')
-    add(box,'p',[r.preview.address || 'Sending disabled',r.preview.subject,r.preview.body].join('\n'))
+    const preview=add(box,'details')
+    preview.open=true
+    add(preview,'summary','Supplier email preview · internal test only')
+    add(preview,'p',[r.preview.address || 'Sending disabled',r.preview.subject,r.preview.body].join('\n\n'))
+    if(r.preview.attachment)add(preview,'p','PDF attachment · '+r.preview.attachment)
+    if(r.preview.address && !r.email_id){
+      const compose=add(preview,'a','Open in email app ↗')
+      const {address,subject,body}=r.preview
+      compose.href='mailto:'+encodeURIComponent(address).replace('%40','@')+
+        '?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body.replace(/\n/g,'\r\n'))
+      add(preview,'small',' Review the recipient and press Send in your email app.')
+    }
     if(r.email_id){
+      if(r.preview.attachment){
+        const file=add(preview,'button','View PDF attachment')
+        file.onclick=async()=>{
+          try{
+            const res=await fetch('/email-attachment/'+encodeURIComponent(r.email_id)+
+              '?thread='+encodeURIComponent(thread),{headers:{'X-Local-Chat':'1'},cache:'no-store'})
+            if(!res.ok)throw Error()
+            const url=URL.createObjectURL(await res.blob())
+            const tab=window.open(url,'_blank','noopener')
+            if(!tab)window.location.href=url
+            setTimeout(()=>URL.revokeObjectURL(url),60000)
+          }catch{file.textContent='PDF unavailable · review the draft again'}
+        }
+      }
+      if(r.mail_provider==='Outlook')add(preview,'small','Microsoft may ask you to sign in with the test address. Only that mailbox will receive the message.')
       const group=add(box,'div','','row')
       for(const decision of ['approve','reject']){
         const btn=add(group,'button',decision==='approve'?'Send internal test email':'Discard email')
@@ -147,6 +224,12 @@ function show(box,r,archived=false){
       btn.onclick=()=>send({decision,id:r.id},btn.textContent)
     }
   }
+  if(r.text || r.summary){
+    const copy=add(box,'button','Copy response','copy-response')
+    copy.type='button'
+    copy.title='Copy response text'
+    copy.onclick=()=>copyText(r.summary || r.text,copy,'Copy response')
+  }
 }
 async function send(body,label){
   if(busy || voice.listening)return
@@ -155,7 +238,7 @@ async function send(body,label){
   const start=performance.now()
   thread ||= crypto.randomUUID()
   body.thread=thread
-  form.querySelector('.primary').disabled=true
+  sendButton.disabled=true
   voice.reset(true)
   pendingId=null
   document.querySelectorAll('article .row button').forEach(b=>b.disabled=true)
@@ -165,6 +248,8 @@ async function send(body,label){
   const box=add(messages,'article')
   working(box,body)
   main.scrollTop=main.scrollHeight
+  if(body.question && !body.reset && document.querySelector('#chatTitle')?.textContent==='New chat')setChatTitle(label.slice(0,70))
+  if(typeof closeSidebar==='function')closeSidebar()
   try{
     const res=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Local-Chat':'1'},body:JSON.stringify(body)})
     if(!res.ok)throw Error()
@@ -174,15 +259,26 @@ async function send(body,label){
       messages.replaceChildren()
       document.body.classList.remove('chatting')
       main.scrollTop=0
+      setChatTitle('New chat')
     }
-    else show(box,{...result,elapsed:((performance.now()-start)/1000).toFixed(1)})
+    else{
+      const follow=nearBottom()
+      show(box,{...result,elapsed:((performance.now()-start)/1000).toFixed(1)})
+      if(follow)main.scrollTop=main.scrollHeight
+    }
+    if(typeof refreshChats==='function')refreshChats()
   }catch{
-    box.textContent='Connection interrupted. Reload the page and check ERPNext before retrying.'
+    box.textContent='Connection interrupted. Check the local server and try again. Verify ERPNext before repeating any approval.'
+    if(body.question && !body.reset){
+      const retry=add(box,'button','Retry question','retry-request')
+      retry.type='button'
+      retry.onclick=()=>send({question:body.question},label)
+    }
   }finally{
     busy=false
-    form.querySelector('.primary').disabled=false
     voice.reset(false)
-    if(!body.reset)box.scrollIntoView({block:'nearest'})
+    syncSubmit()
+    updateJump()
     input.focus()
   }
 }

@@ -10,10 +10,11 @@ Enable this only if you can share questions, the previous document ID and displa
 record data (including supplier names and amounts) with Groq.
 
 Try “Investigate an overcharged ERPNext invoice” or “Find single-invoice Databricks matches”.
-Chats saves conversations and displayed records locally in `instance/history.sqlite3`
+The light chat workspace has a searchable conversation sidebar, a mobile drawer,
+and a fixed composer. It saves conversations and displayed records locally in `instance/history.sqlite3`
 in plain text. Use the same browser profile and address to resume a chat. Clearing
 the browser cookie loses access without deleting the file. Delete chats from the
-panel. Anyone with access to this profile or file can read saved business data.
+sidebar. Anyone with access to this profile or file can read saved business data.
 Approvals, email previews and audio are excluded from the archive. Session totals
 and pending approvals are temporary. Use a fresh review for financial actions.
 Up to eight recent exchanges with truncated evidence can be sent to Groq.
@@ -40,8 +41,30 @@ create permissions. Use the local JOD payable account `POC Creditors JOD - CTeBS
 for these standalone returns. A supplier created before a draft failure is reused on retry.
 The supplier invoice reference is `POC-<po_number>`. Never submit these
 demo drafts. The existing invoice-linked workflow remains available.
+The top PO list is cached for up to 30 seconds to make repeated browsing faster.
+Draft approval always rechecks Databricks and ERPNext live before any write.
 
-For optional email tests, set the SMTP and internal test settings in `.env.example`
+For Outlook supplier tests on Windows, configure `SUPPLIER_MAIL_PROVIDER=outlook`,
+`INTERNAL_TEST_DOMAIN` and `SUPPLIER_TEST_EMAIL` in the ignored `.env` file.
+Extract the signed Microsoft.Graph.Authentication 2.42.0 PowerShell Gallery
+package into `instance/graph-2.42.0` and restart the chat. Use **Debit notes**
+to review a standalone POC draft and its email preview. Sending requires a
+separate click, delegated Microsoft Mail.Send consent and a signed-in account
+matching the configured recipient. The app does not store a Microsoft password.
+Microsoft Graph securely caches the signed-in session for the current Windows
+user so a new browser sign-in is not needed for every approved email.
+Check Sent Items and the inbox before retrying an unconfirmed send.
+The supplier preview includes a PDF summary built from the verified unposted
+ERPNext draft and its 13 Databricks fields. The separate **View PDF attachment**
+button lets the user inspect it before approving the email. The PDF is labelled
+as a POC draft, since the local ERPNext print renderer may be unavailable.
+After reviewing an unposted POC draft, you can type **send a mail**, **send email**,
+or **email the supplier**. Chat prepares the same internal test preview. Check the
+recipient and PDF, then click **Send internal test email**. Typing the request
+does not send the message. If no draft is selected, chat lists debit notes for
+selection. Only the configured internal test address can receive this demo email.
+
+For SMTP email tests, set the SMTP and internal test settings in `.env.example`
 in your local `.env`. Use only approved internal mailboxes in the configured domain.
 Draft approval includes the displayed Finance notification. The supplier simulation
 requires a separate click after preview. SMTP acceptance does not confirm delivery.

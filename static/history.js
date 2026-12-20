@@ -1,20 +1,147 @@
 const panel=document.querySelector('#panel'), panelBody=document.querySelector('#panelBody')
-document.querySelector('#closePanel').onclick=()=>panel.close()
+const sidebar=document.querySelector('#sidebar'), menu=document.querySelector('#menu')
+const conversationList=document.querySelector('#conversationList'), chatSearch=document.querySelector('#chatSearch')
+const chatPane=document.querySelector('.chat-pane'), sidebarScrim=document.querySelector('#sidebarScrim')
+let savedChats=[]
+
+function syncSidebarAccess(){
+  const mobile=window.matchMedia('(max-width:820px)').matches
+  const open=document.body.classList.contains('sidebar-open')
+  sidebar.inert=mobile && !open
+  chatPane.inert=mobile && open
+  sidebarScrim.inert=!open
+}
+function closeSidebar(){
+  const wasOpen=document.body.classList.contains('sidebar-open')
+  document.body.classList.remove('sidebar-open')
+  menu?.setAttribute('aria-expanded','false')
+  syncSidebarAccess()
+  if(wasOpen)menu?.focus()
+}
+function openSidebar(){
+  document.body.classList.add('sidebar-open')
+  menu?.setAttribute('aria-expanded','true')
+  syncSidebarAccess()
+  document.querySelector('#sidebarClose')?.focus()
+}
+if(menu)menu.onclick=()=>document.body.classList.contains('sidebar-open')?closeSidebar():openSidebar()
+document.querySelector('#sidebarClose')?.addEventListener('click',closeSidebar)
+document.querySelector('#sidebarScrim')?.addEventListener('click',closeSidebar)
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSidebar()})
+window.addEventListener('resize',syncSidebarAccess)
+syncSidebarAccess()
+
 input.oninput=()=>{
   input.style.height='auto'
-  input.style.height=Math.min(input.scrollHeight,160)+'px'
+  input.style.height=Math.min(input.scrollHeight,168)+'px'
+  syncSubmit()
 }
 input.onkeydown=e=>{
   if(e.key==='Enter' && !e.shiftKey && !e.isComposing){
     e.preventDefault()
-    if(!busy && !voice.listening)form.requestSubmit()
+    if(!busy && !voice.listening && input.value.trim())form.requestSubmit()
   }
 }
+
 async function readPanel(url,method='GET'){
   const response=await fetch(url,{method,headers:{'X-Local-Chat':'1'},cache:'no-store'})
-  if(!response.ok)throw Error()
+  if(!response.ok)throw Error('Request failed')
   return response.json()
 }
+
+function groupName(updated){
+  const date=new Date(updated.replace(' ','T')+'Z')
+  const today=new Date()
+  today.setHours(0,0,0,0)
+  const age=(today-date)/86400000
+  if(age<0)return 'Today'
+  if(age<7)return 'Previous 7 days'
+  if(age<30)return 'Previous 30 days'
+  return 'Older'
+}
+
+function renderChats(){
+  if(!conversationList)return
+  conversationList.replaceChildren()
+  const term=(chatSearch?.value || '').trim().toLocaleLowerCase()
+  const visible=savedChats.filter(chat=>chat.title.toLocaleLowerCase().includes(term))
+  if(!visible.length){
+    add(conversationList,'p',term?'No chats match your search.':'Your conversations will appear here.','history-empty')
+    return
+  }
+  let lastGroup=''
+  for(const chat of visible){
+    const group=groupName(chat.updated)
+    if(group!==lastGroup){add(conversationList,'div',group,'history-group');lastGroup=group}
+    const row=add(conversationList,'div','','history-item')
+    if(chat.id===thread)row.classList.add('active')
+    const open=add(row,'button',chat.title,'history-open')
+    open.type='button'
+    open.title=chat.title
+    open.setAttribute('aria-label','Open chat: '+chat.title)
+    open.onclick=async()=>{
+      if(busy || voice.listening)return
+      open.disabled=true
+      try{
+        const saved=await readPanel('/history/'+encodeURIComponent(chat.id))
+        thread=chat.id
+        pendingId=null
+        messages.replaceChildren()
+        input.value=''
+        input.oninput()
+        document.body.classList.toggle('chatting',saved.turns.length>0)
+        setChatTitle(chat.title.slice(0,70))
+        for(const turn of saved.turns){
+          add(messages,'p',turn.question,'user')
+          show(add(messages,'article'),turn.reply,true)
+        }
+        renderChats()
+        closeSidebar()
+        main.scrollTop=main.scrollHeight
+        input.focus()
+      }catch{
+        open.textContent='Could not open · retry'
+        open.disabled=false
+      }
+    }
+    const remove=add(row,'button','×','history-delete')
+    remove.type='button'
+    remove.title='Delete '+chat.title
+    remove.setAttribute('aria-label','Delete chat: '+chat.title)
+    remove.onclick=async()=>{
+      if(busy || voice.listening)return
+      if(!confirm('Delete this saved chat? ERPNext records will stay unchanged.'))return
+      remove.disabled=true
+      try{
+        await readPanel('/history/'+encodeURIComponent(chat.id),'DELETE')
+        if(thread===chat.id){
+          thread=undefined
+          pendingId=null
+          messages.replaceChildren()
+          document.body.classList.remove('chatting')
+          setChatTitle('New chat')
+        }
+        await refreshChats()
+      }catch{remove.textContent='Retry';remove.disabled=false}
+    }
+  }
+}
+
+async function refreshChats(){
+  if(!conversationList)return
+  try{
+    const data=await readPanel('/history')
+    savedChats=data.chats || []
+    renderChats()
+  }catch{
+    conversationList.replaceChildren()
+    add(conversationList,'p','Could not load chats. Reload to try again.','history-empty')
+  }
+}
+chatSearch?.addEventListener('input',renderChats)
+refreshChats()
+
+document.querySelector('#closePanel').onclick=()=>panel.close()
 async function openPanel(title,render){
   if(busy || voice.listening)return
   document.querySelector('#panelTitle').textContent=title
@@ -24,12 +151,12 @@ async function openPanel(title,render){
 }
 document.querySelector('#usage').onclick=()=>openPanel('Groq usage',async()=>{
   const data=await readPanel('/mode')
-  const q=data.quota
+  const quota=data.quota || {}
   panelBody.replaceChildren()
   add(panelBody,'b',data.mode)
-  if(!q.updated)add(panelBody,'p','Waiting for the first model response since the server started.')
+  if(!quota.updated)add(panelBody,'p','Waiting for the first model response since the server started.')
   for(const [key,label] of [['requests','Daily requests'],['tokens','Tokens per minute']]){
-    const left=q['remaining_'+key], total=q['limit_'+key]
+    const left=quota['remaining_'+key], total=quota['limit_'+key]
     if(!total || left==null)continue
     add(panelBody,'p',label+' · '+left.toLocaleString()+' of '+total.toLocaleString()+' remaining')
     const meter=add(panelBody,'progress')
@@ -37,54 +164,10 @@ document.querySelector('#usage').onclick=()=>openPanel('Groq usage',async()=>{
     meter.value=left
     meter.setAttribute('aria-label',label+' remaining')
   }
-  if(q.updated)add(panelBody,'small','Last chat response · '+new Date(q.updated*1000).toLocaleString())
+  if(quota.updated)add(panelBody,'small','Last chat response · '+new Date(quota.updated*1000).toLocaleString())
   add(panelBody,'p','These are the latest limits reported by Groq for chat. Voice transcription has separate limits.')
   const link=add(panelBody,'a','View account limits ↗')
   link.href='https://console.groq.com/keys'
   link.target='_blank'
   link.rel='noopener noreferrer'
 })
-function listChats(){
-  return openPanel('Chats',async()=>{
-    const data=await readPanel('/history')
-    panelBody.replaceChildren()
-    add(panelBody,'p','Saved on this computer for this browser. Past replies are snapshots. Approvals expire.')
-    if(!data.chats.length)add(panelBody,'small','Your next conversation will appear here.')
-    for(const chat of data.chats){
-      const row=add(panelBody,'div','','historyRow')
-      const open=add(row,'button',chat.title)
-      add(open,'small',new Date(chat.updated.replace(' ','T')+'Z').toLocaleString())
-      open.onclick=()=>openPanel('Chats',async()=>{
-        const saved=await readPanel('/history/'+chat.id)
-        thread=chat.id
-        pendingId=null
-        messages.replaceChildren()
-        input.value=''
-        input.oninput()
-        document.body.classList.add('chatting')
-        for(const t of saved.turns){
-          add(messages,'p',t.question,'user')
-          show(add(messages,'article'),t.reply,true)
-        }
-        panel.close()
-        main.scrollTop=main.scrollHeight
-        input.focus()
-      })
-      const remove=add(row,'button','Delete')
-      remove.onclick=async()=>{
-        if(!confirm('Delete this saved chat? ERPNext records will stay unchanged.'))return
-        try{
-          await readPanel('/history/'+chat.id,'DELETE')
-          if(thread===chat.id){
-            thread=undefined
-            pendingId=null
-            document.body.classList.remove('chatting')
-            messages.replaceChildren()
-          }
-          listChats()
-        }catch{remove.textContent='Retry delete'}
-      }
-    }
-  })
-}
-document.querySelector('#history').onclick=listChats

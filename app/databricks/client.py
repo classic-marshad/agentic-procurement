@@ -2,6 +2,13 @@ from databricks import sql
 from app.config import get_databricks_config
 from app.databricks.queries import OVERBILLING_SQL, SUPPLIER_SQL, DETAIL_SQL
 from langchain_core.tools import tool
+from threading import Lock
+from time import monotonic
+
+
+_top_cases = {}
+_top_lock = Lock()
+_top_ttl_seconds = 30
 
 
 def get_connection():
@@ -75,8 +82,18 @@ def get_overbilling_cases(po_number: str | None = None, limit: int = 5, supplier
     Returns potential recovery amounts in JOD.
     """
 
-    return query(OVERBILLING_SQL, {"po_number": po_number or "", "limit": limit,
+    cache_key = limit if not po_number and not supplier and offset_rows == 0 else None
+    if cache_key is not None:
+        with _top_lock:
+            cached = _top_cases.get(cache_key)
+            if cached and cached[0] > monotonic():
+                return [row.copy() for row in cached[1]]
+    rows = query(OVERBILLING_SQL, {"po_number": po_number or "", "limit": limit,
                                    "supplier": supplier, "offset_rows": offset_rows})
+    if cache_key is not None and rows:
+        with _top_lock:
+            _top_cases[cache_key] = monotonic() + _top_ttl_seconds, [row.copy() for row in rows]
+    return rows
 
 
 @tool

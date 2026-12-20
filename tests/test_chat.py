@@ -7,7 +7,7 @@ from chat import app
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", GROQ_API_KEY="", SMTP_HOST=""))
+        self.enterContext(patch.dict("os.environ", GROQ_API_KEY="", SMTP_HOST="", SUPPLIER_MAIL_PROVIDER="smtp"))
         self.client = app.test_client()
         self.client.get("/").close()
         api = Mock(wraps=Sample())
@@ -107,6 +107,72 @@ class ChatTests(unittest.TestCase):
         self.assertIn("10,000", reply["text"])
         self.write.assert_not_called()
 
+    def test_existing_poc_email_is_internal_and_preview_only(self):
+        from app.erpnext.fields import LABELS, key
+        self.api.original.update(docstatus=0, is_return=1, bill_no="POC-CF25/PO1",
+            custom_dbx_po_number="CF25/PO1", custom_dbx_supplier_name="Demo Supplier",
+            custom_dbx_net_potential_recovery_jod=42, currency="JOD", grand_total=-42)
+        for field in LABELS:
+            self.api.original.setdefault(key(field), 1 if field not in ("po_number", "supplier_name", "buyer_name") else
+                                         {"po_number": "CF25/PO1", "supplier_name": "Demo Supplier",
+                                          "buyer_name": "Buyer"}[field])
+        with patch.dict("os.environ", SMTP_HOST="", INTERNAL_TEST_DOMAIN="example.test",
+                        SUPPLIER_TEST_EMAIL="me@example.test"), patch("chat.email.send") as send:
+            reply = self.send(question="Preview supplier email for ACC-PINV-2026-00123")
+            self.assertEqual(reply["preview"]["address"], "me@example.test")
+            self.assertIn("JOD 42.00", reply["preview"]["body"])
+            self.assertNotIn("email_id", reply)
+            for question in ("send a mail", "send email", "send a mail to supplier for this draft"):
+                followup = self.send(question=question)
+                self.assertEqual(followup["preview"]["address"], "me@example.test")
+                self.assertIn("Nothing has been sent", followup["text"])
+            with patch("chat.poc.existing", return_value="ACC-PINV-2026-00123"):
+                self.assertIn("preview", self.send(question="send a mail for CF25/PO1"))
+            self.assertNotIn("preview", self.send(question="send email to someone@outside.test"))
+            self.api.original["docstatus"] = 1
+            self.assertNotIn("preview", self.send(question="Preview supplier email for ACC-PINV-2026-00123"))
+            send.assert_not_called()
+            self.write.assert_not_called()
+
+    def test_email_without_selected_draft_lists_choices(self):
+        self.api.recent = Mock(return_value=[])
+        reply = self.send(question="send a mail")
+        self.assertIn("Choose an unposted POC draft", reply["text"])
+        self.assertNotIn("preview", reply)
+        self.write.assert_not_called()
+
+    def test_outlook_test_is_approved_once_and_bound_to_preview(self):
+        from app.erpnext.fields import LABELS, key
+        self.api.original.update(docstatus=0, is_return=1, bill_no="POC-CF25/PO1",
+            custom_dbx_po_number="CF25/PO1", custom_dbx_supplier_name="Demo Supplier",
+            custom_dbx_net_potential_recovery_jod=42, currency="JOD", grand_total=-42)
+        for field in LABELS:
+            self.api.original.setdefault(key(field), 1 if field not in ("po_number", "supplier_name", "buyer_name") else
+                                         {"po_number": "CF25/PO1", "supplier_name": "Demo Supplier",
+                                          "buyer_name": "Buyer"}[field])
+        with patch.dict("os.environ", SUPPLIER_MAIL_PROVIDER="outlook", INTERNAL_TEST_DOMAIN="example.test",
+                        SUPPLIER_TEST_EMAIL="me@example.test"), patch("app.notifications.email.subprocess.run") as run:
+            run.return_value.returncode = 0
+            thread = "2e508fb3-55df-4d64-8c51-697442b1f390"
+            reply = self.send(question="Preview supplier email for ACC-PINV-2026-00123", thread=thread)
+            self.assertEqual(reply["mail_provider"], "Outlook")
+            run.assert_not_called()
+            path = f"/email-attachment/{reply['email_id']}?thread={thread}"
+            self.assertEqual(self.client.get(path).status_code, 403)
+            pdf = self.client.get(path, headers={"X-Local-Chat":"1"})
+            self.assertEqual(pdf.status_code, 200)
+            self.assertTrue(pdf.data.startswith(b"%PDF"))
+            result = self.send(email_id=reply["email_id"], decision="approve",
+                               address="other@example.test", thread=thread)
+            self.assertIn("Microsoft Graph accepted", result["text"])
+            self.send(email_id=reply["email_id"], decision="approve", thread=thread)
+            self.assertEqual(self.client.get(path, headers={"X-Local-Chat":"1"}).status_code, 404)
+            run.assert_called_once()
+            self.assertIn(b"me@example.test", run.call_args.kwargs["input"])
+            self.assertNotIn(b"other@example.test", run.call_args.kwargs["input"])
+            self.assertIn(b"JVBER", run.call_args.kwargs["input"])
+            self.write.assert_not_called()
+
     def test_internal_email_approval_and_replay(self):
         with patch.dict("os.environ", SMTP_HOST="test", SMTP_FROM="from@example.test",
                         INTERNAL_TEST_DOMAIN="example.test", FINANCE_TEST_EMAIL="fin@example.test",
@@ -147,9 +213,10 @@ class ChatTests(unittest.TestCase):
         post.assert_called_once()
 
     def test_model_cannot_write_or_supply_arguments(self):
+        self.send(question="Review ACC-PINV-2026-00123")
         for name, args in [("create_draft", "{}"), ("propose", '{"approved":true}')]:
             self.model(name, args)
-            result = self.send(question="Create debit note ACC-PINV-2026-00123")
+            result = self.send(question="Can you draft the correction for that one?")
             self.assertIn("Invalid tool", result["text"])
             self.assertNotIn("id", result)
         self.write.assert_not_called()

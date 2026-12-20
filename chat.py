@@ -7,7 +7,7 @@ from threading import Lock
 from time import monotonic
 from typing import TypedDict
 
-from flask import Flask, abort, request, session
+from flask import Flask, abort, request, session, Response
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, END, StateGraph
 from langgraph.types import Command, interrupt
@@ -164,8 +164,49 @@ def model_tool(state, name, args, selected):
     return warehouse_details(ref)
 
 
+def email_intent(q):
+    return bool(re.search(r"\b(?:E-?MAILS?|MAILS?|NOTIFY)\b", q) and (
+        re.search(r"\b(?:SEND|PREVIEW|COMPOSE|WRITE|NOTIFY|SHARE|ATTACH|SHOW)\b", q)
+        or re.match(r"^(?:PLEASE )?(?:E-?MAIL|MAIL)\b", q)))
+
+
+def supplier_email(state):
+    question = state["question"]
+    if re.search(r"\bFINANCE\b", question, re.I) and not re.search(r"\b(?:SUPPLIER|VENDOR)\b", question, re.I):
+        return mapping.unknown("This action prepares the supplier test email. Finance notification is handled separately when an eligible draft is approved.")
+    requested_addresses = re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", question)
+    if requested_addresses and any(address.casefold() != email.recipient("SUPPLIER").casefold()
+                                   for address in requested_addresses):
+        return mapping.unknown("I can only prepare this email for the configured internal test address.")
+    ref = mapping.reference(state)
+    if not ref:
+        return recent("Debit Note", "Choose an unposted POC draft to prepare the internal test email. ")
+    api = ERPNext()
+    if ref.startswith("CF25"):
+        name = poc.existing(api, ref)
+        if not name:
+            return {"selected": ref, "reply": dict(source="ERPNext", prepare=ref,
+                text=f"No POC debit note draft exists for {ref}. Review and approve a draft first, then request the email.")}
+        ref = name
+    if not ref.startswith("ACC-PINV-"):
+        return mapping.unknown("Choose a POC debit note draft or provide its ACC-PINV number.")
+    doc = api.invoice(ref)
+    try:
+        preview = email.poc_preview(doc)
+        from app.notifications import attachment
+        attachment.render(doc)
+    except ValueError:
+        return {"selected": ref, "reply": dict(source="ERPNext", link=api.link(ref),
+            text="This record is not a verified unposted POC debit note. I cannot prepare a supplier test email for it.")}
+    return {"selected": ref, "reply": dict(source="ERPNext", link=api.link(ref),
+        text="Review the recipient, message, and PDF below. Click Send internal test email to approve delivery. Nothing has been sent yet.",
+        preview=preview, draft_ref=ref)}
+
+
 def route(state):
     q = state["question"].upper()
+    if email_intent(q):
+        return supplier_email(state)
     direct = {"LIST INVOICES": "Purchase Invoice", "SHOW INVOICES": "Purchase Invoice",
               "SHOW PURCHASE ORDERS": "Purchase Order", "SHOW RECEIPTS": "Purchase Receipt",
               "LIST DEBIT NOTES": "Debit Note"}
@@ -212,6 +253,8 @@ def route(state):
     demo = re.fullmatch(r"REVIEW POC DRAFT (CF25[\w/-]+)", q)
     if demo and poc.enabled():
         return poc.proposal(ERPNext(), demo[1])
+    if re.search(r"\b(?:CREATE|MAKE|RAISE|GENERATE|PREPARE|ISSUE|PROPOSE|DRAFT)\b", q) and re.search(r"\bDEBIT[\s-]*NOTE\b", q):
+        return rules(state)
     if agent.enabled():
         return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc))
     result = rules(state)
@@ -302,8 +345,10 @@ def review_invoice(api, name, create, po=None):
                               rows=rows, link=api.link(rows[0][0]))}
     if doc["is_return"]:
         if not doc.get("return_against") and (doc.get("bill_no") or "").startswith("POC-"):
-            return {"selected": name, "reply": dict(source="ERPNext", link=api.link(name),
-                                  text=describe(doc) + "\n" + doc["remarks"])}
+            reply = dict(source="ERPNext", link=api.link(name), text=describe(doc) + "\n" + doc["remarks"])
+            if doc.get("docstatus") == 0:
+                reply["draft_ref"] = name
+            return {"selected": name, "reply": reply}
         return {"selected": name, "reply": dict(source="ERPNext", text=f"{name} · Debit note against "
                               f"{doc['return_against']} · {doc['currency']} {doc['grand_total']:,.2f}",
                               link=api.link(name))}
@@ -450,6 +495,33 @@ def history_index():
     return {"chats": history.chats(archive_owner())}
 
 
+@app.get("/email-attachment/<token>")
+def email_attachment(token):
+    if request.headers.get("X-Local-Chat") != "1":
+        abort(403)
+    thread = request.args.get("thread", "")
+    if not re.fullmatch("[0-9a-f-]{36}", thread):
+        abort(400)
+    archive_owner()
+    sid = (session["sid"], thread)
+    with lock:
+        memory = conversations.get(sid, {})
+        if memory.get("email_id") != token or memory.get("until", 0) <= monotonic():
+            abort(404)
+        draft_ref = memory.get("email_draft")
+        preview = memory["preview"]
+    if not draft_ref:
+        abort(404)
+    from app.notifications import attachment
+    doc = ERPNext().invoice(draft_ref)
+    if email.poc_preview(doc) != preview:
+        abort(409)
+    pdf = attachment.render(doc)
+    return Response(pdf, mimetype="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{attachment.filename(doc)}"',
+                             "Cache-Control": "no-store"})
+
+
 @app.route("/history/<thread>", methods=["GET", "DELETE"])
 def history_thread(thread):
     owner = archive_owner()
@@ -500,11 +572,24 @@ def chat():
                 return {"text": "Email approval expired or already handled."}
             memory.pop("email_id")
             preview = memory.pop("preview")
+            draft_ref = memory.pop("email_draft", None)
         if body["decision"] == "reject":
             return {"text": "Email discarded. The draft is unchanged."}
         try:
-            email.send("SUPPLIER", **preview)
-            return {"text": "Internal supplier test email accepted by SMTP."}
+            doc = ERPNext().invoice(draft_ref) if draft_ref else None
+            if doc and email.poc_preview(doc) != preview:
+                return {"text": "Draft details changed. Review the email again. Nothing was sent."}
+            file = None
+            if doc:
+                from app.notifications import attachment
+                file = (attachment.filename(doc), attachment.render(doc))
+            provider = email.send("SUPPLIER", preview["address"], preview["subject"], preview["body"], file=file)
+            suffix = f" with {file[0]}" if file else ""
+            return {"text": f"{provider} accepted the internal test email{suffix} for {preview['address']}. Check the inbox for delivery."}
+        except email.OutlookError as exc:
+            return {"text": str(exc)}
+        except ValueError as exc:
+            return {"text": f"Email not sent. {exc} Review the draft before trying again."}
         except Exception:
             return {"text": "Email delivery unconfirmed. Check the test mailbox. The draft is unchanged."}
     if "decision" in body:
@@ -546,6 +631,16 @@ def chat():
                     "drafts": dict(memory["drafts"]), "finance": email.recipient("FINANCE")}
     try:
         result = graph.invoke(data, {"configurable": {"thread_id": token}})
+        if not result.get("__interrupt__"):
+            reply = result["reply"]
+            if reply.get("draft_ref") and "preview" not in reply:
+                try:
+                    doc = ERPNext().invoice(reply["draft_ref"])
+                    from app.notifications import attachment
+                    attachment.render(doc)
+                    reply["preview"] = email.poc_preview(doc)
+                except Exception:
+                    reply["warning"] = "Supplier email preview unavailable. Check the existing draft before retrying."
         with lock:
             if result.get("__interrupt__"):
                 pending[sid] = graph, token, monotonic() + 600
@@ -553,12 +648,15 @@ def chat():
             else:
                 reply = result["reply"]
             case = result.get("case")
-            memory["selected"] = case["invoice"] if case else result.get("selected", "")
+            memory["selected"] = reply.get("draft_ref") or (case["invoice"] if case else result.get("selected", ""))
             if case and body.get("decision") == "approve" and reply.get("link"):
                 memory["drafts"][case["invoice"]] = (case["currency"], case["amount"])
-                if reply.get("preview", {}).get("address"):
-                    reply["email_id"] = secrets.token_hex()
-                    memory.update(email_id=reply["email_id"], preview=reply["preview"], until=monotonic()+600)
+            memory.pop("email_id", None)
+            if reply.get("preview", {}).get("address") and (email.smtp_ready() or email.outlook_ready()):
+                reply["mail_provider"] = "Outlook" if email.outlook_ready() else "SMTP"
+                reply["email_id"] = secrets.token_hex()
+                memory.update(email_id=reply["email_id"], preview=reply["preview"],
+                              email_draft=reply.get("draft_ref"), until=monotonic()+600)
             question = body.get("question") or body["decision"]
             remember(memory, question, reply, memory["selected"])
             if thread:

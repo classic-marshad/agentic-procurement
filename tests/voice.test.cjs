@@ -98,8 +98,9 @@ test('formats answers safely and shows a working status',()=>{
     return {localName,append(){},setAttribute(){}}
   }
   const box={append(){}}
-  context.renderAnswer(box,'## Result\n- **One**\n- Two\n| A | B |\n| --- | --- |\n| 1 | 2 |\n<img src=x>')
-  for(const tag of ['h2','ul','strong','table','th','td'])assert.ok(tags.includes(tag))
+  context.renderAnswer(box,'## Result\n- **One**\n- Two\n| A | B |\n| --- | --- |\n| 1 | 2 |\n*Emphasis* [Docs](https://example.com) [Bad](javascript:alert(1))\n> Quote\n---\n```js\nlet x=1\n```\n<img src=x>')
+  for(const tag of ['h2','ul','strong','em','a','table','th','td','blockquote','hr','pre','code'])assert.ok(tags.includes(tag))
+  assert.equal(tags.filter(t=>t==='a').length,1)
   assert.ok(!tags.includes('img'))
   context.working(box,{question:'Hello'})
   assert.equal(tags.filter(t=>t==='i').length,3)

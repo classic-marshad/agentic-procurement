@@ -55,6 +55,7 @@ function setupVoice(field,submit){
       notice('Review your transcript and document numbers before sending.')
     }else{
       field.value=s.before
+      if(field.tagName==='TEXTAREA')field.dispatchEvent(new Event('input'))
       notice(error || (text?'The question is too long. Try a shorter phrase.':'No speech detected. Try again.'))
     }
     field.focus()
