@@ -365,7 +365,7 @@ function show(box,r,archived=false,trace=null){
   const unsure=r.uncertain || r.rows?.length===0 && r.tool!=='draft_totals'
   box.closest('.m-agent')?.classList.toggle('uncertain',Boolean(unsure))
   const who=add(box,'div','','who')
-  add(who,'b','Ari')
+  add(who,'b','Agent')
   const meta=[unsure?'Limited information':r.source || 'Procurement',r.tool,r.elapsed?r.elapsed+' s':''].filter(Boolean)
   add(who,'small',meta.join(' · '))
   if(trace?.length>1){
@@ -540,7 +540,7 @@ async function send(body,label){
   }catch{
     box.replaceChildren()
     const who=add(box,'div','','who')
-    add(who,'b','Ari')
+    add(who,'b','Agent')
     const card=add(box,'div','','card')
     add(card,'p','Connection interrupted. Check the local server and try again. Verify ERPNext before repeating any approval.')
     if(body.question && !body.reset){
