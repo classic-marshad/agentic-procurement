@@ -97,9 +97,12 @@ function renderChats(){
         const saved=await readPanel('/history/'+encodeURIComponent(chat.id))
         thread=chat.id
         pendingId=null
+        UI.hideBar()
+        UI.resetPanel()
+        UI.setState('idle')
         messages.replaceChildren()
         input.value=''
-        input.oninput()
+        input.dispatchEvent(new Event('input'))
         document.body.classList.toggle('chatting',saved.turns.length>0)
         setChatTitle(chat.title.slice(0,70))
         for(const turn of saved.turns){
@@ -128,9 +131,12 @@ function renderChats(){
         if(thread===chat.id){
           thread=undefined
           pendingId=null
+          UI.hideBar()
+          UI.resetPanel()
+          UI.setState('idle')
           messages.replaceChildren()
           document.body.classList.remove('chatting')
-          setChatTitle('New chat')
+          setChatTitle('New conversation')
         }
         await refreshChats()
       }catch{remove.textContent='Retry';remove.disabled=false}

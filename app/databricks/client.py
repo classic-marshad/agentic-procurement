@@ -19,6 +19,9 @@ def get_connection():
         server_hostname=config["server_hostname"],
         http_path=config["http_path"],
         access_token=config["access_token"],
+        _socket_timeout=60,
+        _retry_stop_after_attempts_count=2,
+        _retry_stop_after_attempts_duration=120.0,
     )
 
     return connection

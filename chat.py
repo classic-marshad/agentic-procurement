@@ -432,6 +432,7 @@ def lookup(q, orders, debit, filters=None):
         cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None, "limit": 20, **(filters or {})})
         next_page = filters["offset_rows"] // 20 + 2 if filters and "offset_rows" in filters and len(cases) > 20 else None
         cases = cases[:20]
+        progress("Checking ERPNext for existing debit note drafts")
         return {"selected": orders[0] if orders and cases else "",
                 "reply": dict(source="Databricks", selectable=True, poc=poc.enabled(), next_page=next_page,
                               drafts=poc.links([r["po_number"] for r in cases]),

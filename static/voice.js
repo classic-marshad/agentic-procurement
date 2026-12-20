@@ -27,7 +27,9 @@ function setupVoice(field,submit){
     submit.disabled=on || busy
     mic.setAttribute('aria-pressed',String(on))
     mic.setAttribute('aria-label',on?'Stop dictation':'Start dictation')
-    mic.querySelector('span').textContent=on?'Stop':'Speak'
+    mic.classList?.toggle('on',on)
+    const label=mic.querySelector('#micT') || mic.querySelector('span')
+    if(label)label.textContent=on?'Stop':'Speak'
   }
   function release(s){
     clearTimeout(s.timer)

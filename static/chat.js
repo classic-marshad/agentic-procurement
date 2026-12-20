@@ -1,23 +1,135 @@
+/* =====================================================================
+   Procurement AI — chat.js
+   Your original backend logic (/chat, /chat/progress, /mode, approvals,
+   email preview, markdown renderer) is unchanged. Only the UI layer is new:
+   robot states, agent panel, run card, sticky approval bar.
+   ===================================================================== */
+
+/* ---------- UI layer (robot, panel, theme, approval bar) ---------- */
+const UI=(()=>{
+  const q=s=>document.querySelector(s), qa=s=>[...document.querySelectorAll(s)]
+  const ROBOT=`<svg class="robot" viewBox="0 0 120 130" role="img" aria-label="Agent robot">
+<ellipse class="shadow" cx="60" cy="124" rx="26" ry="4"/>
+<g class="ring"><circle cx="60" cy="68" r="56" fill="none" stroke="url(#gRing)" stroke-width="2" stroke-dasharray="5 11" stroke-linecap="round"/></g>
+<g class="dots"><circle cx="92" cy="20" r="2.6"/><circle cx="101" cy="20" r="2.6"/><circle cx="110" cy="20" r="2.6"/></g>
+<g class="float">
+ <line class="stem" x1="60" y1="31" x2="60" y2="16"/><circle class="ball" cx="60" cy="11" r="5"/>
+ <rect class="ear" x="10" y="52" width="10" height="24" rx="5"/><rect class="ear" x="100" y="52" width="10" height="24" rx="5"/>
+ <rect class="head" x="18" y="30" width="84" height="66" rx="27"/>
+ <rect class="screen" x="28" y="40" width="64" height="46" rx="19"/>
+ <g class="look">
+  <g class="eyes"><rect class="eye" x="41" y="53" width="11" height="17" rx="5.5"/><rect class="eye" x="68" y="53" width="11" height="17" rx="5.5"/></g>
+  <g class="happy"><path d="M40 66q6.5-10 13 0"/><path d="M67 66q6.5-10 13 0"/></g>
+  <g class="xx"><path d="M41 55l11 14M52 55 41 69"/><path d="M68 55l11 14M79 55 68 69"/></g>
+  <path class="mouth" d="M52 77q8 5 16 0"/>
+ </g>
+ <rect class="body" x="37" y="99" width="46" height="19" rx="9.5"/><circle class="chest" cx="60" cy="108.5" r="3"/>
+</g></svg>`
+  const LABEL={idle:['Ready','Waiting for your request'],thinking:['Thinking…','Understanding your request'],
+    working:['Agent working','Checking connected sources'],waiting:['Needs your approval','Nothing happens until you decide'],
+    success:['Done','Task completed safely'],error:['Something failed','Check the details and retry'],
+    listening:['Listening…','Auto-stops after 5s of silence']}
+  qa('[data-robot]').forEach(e=>e.innerHTML=ROBOT)
+  const live=new Set([q('#bigBot'),q('#heroBot')].filter(Boolean))
+  function setState(s,sub){
+    live.forEach(el=>{el.dataset.state=s;if(s!=='idle')el.querySelector('.look')?.removeAttribute('transform')})
+    const l=q('#stl'),t=q('#sts')
+    if(l)l.textContent=LABEL[s][0]
+    if(t)t.textContent=sub||LABEL[s][1]
+  }
+  function avatar(state='idle'){
+    const s=document.createElement('span')
+    s.className='rw avatar';s.dataset.state=state;s.innerHTML=ROBOT
+    return s
+  }
+  /* renders a list of step strings into <ul class="steps"> or <ul class="tl"> */
+  function steps(ul,list,done=false){
+    if(!ul)return
+    const timeline=ul.classList.contains('tl')
+    ul.replaceChildren()
+    list.forEach((text,i)=>{
+      const li=document.createElement('li'),d=document.createElement('span'),t=document.createElement('span')
+      d.className='d';t.className='t';t.textContent=text
+      if(!done && i===list.length-1)li.className='cur'
+      else if(!timeline)d.textContent='✓'
+      li.append(d,t);ul.append(li)
+    })
+  }
+  function resetPanel(){const tl=q('#tl');if(tl)tl.innerHTML='<li class="empty">No activity yet</li>'}
+  /* sticky approval bar above the composer */
+  const bar=q('#abar'),yes=q('#abarYes'),no=q('#abarNo')
+  function showBar(text,yesLabel,noLabel,onYes,onNo){
+    if(!bar)return
+    q('#abarText').textContent=text;yes.textContent=yesLabel;no.textContent=noLabel
+    yes.onclick=onYes;no.onclick=onNo;bar.classList.add('show')
+  }
+  function hideBar(){if(!bar)return;bar.classList.remove('show');yes.onclick=no.onclick=null}
+  /* eyes follow the cursor while idle */
+  addEventListener('pointermove',e=>{
+    qa('.rw[data-state=idle]:not(.avatar) .look').forEach(l=>{
+      const r=l.closest('svg').getBoundingClientRect()
+      const dx=(e.clientX-(r.left+r.width/2))/innerWidth,dy=(e.clientY-(r.top+r.height/2))/innerHeight
+      l.setAttribute('transform',`translate(${(dx*14).toFixed(1)} ${(dy*8).toFixed(1)})`)
+    })
+  })
+  /* theme + panel toggle */
+  const root=document.documentElement
+  let saved;try{saved=localStorage.getItem('theme')}catch{}
+  root.dataset.theme=saved||'light'
+  q('#theme')?.addEventListener('click',()=>{
+    root.dataset.theme=root.dataset.theme==='dark'?'light':'dark'
+    try{localStorage.setItem('theme',root.dataset.theme)}catch{}
+  })
+  q('#ptoggle')?.addEventListener('click',()=>q('#app').classList.toggle('nopanel'))
+  /* sidebar toggle — only if history.js does not already own it */
+  addEventListener('DOMContentLoaded',()=>{
+    if(typeof closeSidebar==='function')return
+    q('#menu')?.addEventListener('click',()=>{
+      innerWidth<=820?document.body.classList.toggle('sidebar-open'):document.body.classList.toggle('sidebar-collapsed')
+    })
+    q('#scrim')?.addEventListener('click',()=>document.body.classList.remove('sidebar-open'))
+  })
+  return {ROBOT,live,setState,avatar,steps,resetPanel,showBar,hideBar}
+})()
+
+/* ---------- original app logic ---------- */
 const form=document.querySelector('form'), input=form.querySelector('textarea')
-const messages=document.querySelector('#messages'), main=document.querySelector('main')
+const messages=document.querySelector('#messages'), main=document.querySelector('#feed')
 let busy=false, pendingId=null
 let thread
+const sendButton=form.querySelector('.primary'), jump=document.querySelector('#jumpLatest')
+const voice=typeof setupVoice==='function'?setupVoice(input,sendButton):
+  {listening:false,dictated:false,configure(){},reset(){},notice(m){const s=document.querySelector('#voiceStatus');if(s)s.textContent=m}}
 const modeLabel=document.querySelector('#modeLabel')
 if(modeLabel)fetch('/mode').then(res=>res.json()).then(data=>{
   modeLabel.textContent=data.transcription?'Groq configured':'Keyword mode'
   modeLabel.title=data.mode
+  const modelStatus=document.querySelector('#modelStatus')
+  if(modelStatus)modelStatus.textContent=data.transcription?'configured':'not configured'
   document.querySelector('.status-dot')?.classList.toggle('offline',!data.transcription)
   voice.configure(data.transcription)
-}).catch(()=>{modeLabel.textContent='Connection unavailable';document.querySelector('.status-dot')?.classList.add('offline')})
-const voice=setupVoice(input,form.querySelector('.primary'))
-const sendButton=form.querySelector('.primary'), jump=document.querySelector('#jumpLatest')
+}).catch(()=>{
+  modeLabel.textContent='Connection unavailable'
+  const modelStatus=document.querySelector('#modelStatus')
+  if(modelStatus)modelStatus.textContent='unavailable'
+  document.querySelector('.status-dot')?.classList.add('offline')
+})
 const nearBottom=()=>main && main.scrollHeight-main.scrollTop-main.clientHeight<130
 const updateJump=()=>{if(jump)jump.hidden=nearBottom() || !document.body.classList.contains('chatting')}
 if(main?.addEventListener)main.addEventListener('scroll',updateJump,{passive:true})
 if(jump)jump.onclick=()=>main.scrollTo({top:main.scrollHeight,behavior:'smooth'})
 function syncSubmit(){sendButton.disabled=busy || voice.listening || !input.value.trim()}
-input.addEventListener?.('input',syncSubmit)
-function setChatTitle(value){const title=document.querySelector('#chatTitle');if(title)title.textContent=value || 'New chat'}
+const autosize=()=>{input.style.height='auto';input.style.height=Math.min(input.scrollHeight,150)+'px'}
+input.addEventListener?.('input',()=>{autosize();syncSubmit()})
+input.addEventListener?.('keydown',e=>{
+  if(e.key==='Enter' && !e.shiftKey && !e.isComposing && !e.defaultPrevented){e.preventDefault();form.requestSubmit()}
+})
+/* voice.js toggles aria-pressed on the mic button: mirror it on the robot */
+const micButton=form.querySelector('.mic-button')
+if(micButton && window.MutationObserver)new MutationObserver(()=>{
+  if(!busy)UI.setState(micButton.getAttribute('aria-pressed')==='true'?'listening':'idle')
+}).observe(micButton,{attributes:true,attributeFilter:['aria-pressed']})
+function setChatTitle(value){const title=document.querySelector('#chatTitle');if(title)title.textContent=value || 'New conversation'}
 function add(parent,tag,text='',cls=''){
   const el=document.createElement(tag)
   el.textContent=text
@@ -108,54 +220,85 @@ function renderAnswer(parent,text){
     }else inline(add(root,'p'),line)
   }
 }
+/* run card: robot + shimmering title + progress bar + live steps */
 function working(box){
-  const status=add(box,'div','','agent-progress')
+  const status=add(box,'div','','run')
   status.setAttribute('role','status')
   status.setAttribute('aria-live','polite')
-  const head=add(status,'div','','agent-progress-head')
-  add(head,'span','','agent-orbit').setAttribute('aria-hidden','true')
-  add(head,'span','Agent activity')
-  add(status,'div','','agent-progress-line').setAttribute('aria-hidden','true')
-  const steps=add(status,'ol','','agent-progress-steps')
-  add(steps,'li','Connecting to the local agent')
+  const head=add(status,'div','','run-h')
+  const mini=add(head,'span','','rw')
+  mini.dataset.state='thinking';mini.innerHTML=UI.ROBOT
+  UI.live.add(mini);box._mini=mini
+  add(head,'span','Agent activity','shim')
+  add(add(status,'div','','bar'),'i').setAttribute('aria-hidden','true')
+  const steps=add(status,'ul','','steps')
+  UI.steps(steps,['Connecting to the local agent'])
   return steps
 }
 function watchProgress(requestId,steps){
-  let stopped=false,timer
-  async function poll(){
-    if(stopped)return
+  let stopped=false,timer,seen=[]
+  const started=performance.now()
+  async function read(){
     try{
       const response=await fetch('/chat/progress/'+requestId,{headers:{'X-Local-Chat':'1'},cache:'no-store'})
       if(response.ok){
         const data=await response.json()
         if(!stopped && Array.isArray(data.steps) && data.steps.length){
-          steps.replaceChildren()
-          for(const step of data.steps.slice(-5))add(steps,'li',step)
+          seen=data.steps.slice(-5)
+          UI.steps(steps,seen)
+          UI.steps(document.querySelector('#tl'),seen)
+          UI.setState('working',seen.at(-1)+' · '+((performance.now()-started)/1000).toFixed(0)+'s')
           if(nearBottom())main.scrollTop=main.scrollHeight
         }
       }
     }catch{}
+  }
+  async function poll(){
+    if(stopped)return
+    await read()
     if(!stopped)timer=setTimeout(poll,900)
   }
   timer=setTimeout(poll,300)
-  return ()=>{stopped=true;clearTimeout(timer)}
+  const stop=()=>{stopped=true;clearTimeout(timer)}
+  stop.list=()=>seen
+  stop.capture=read
+  return stop
 }
-function show(box,r,archived=false){
+function settle(r,unsure){
+  if(r.id || r.email_id){UI.setState('waiting');return}
+  if(unsure){UI.setState('idle','Limited information · verify in ERPNext');return}
+  UI.setState('success')
+  setTimeout(()=>{if(!busy)UI.setState('idle')},2400)
+}
+function show(box,r,archived=false,trace=null){
+  // history.js may hand us an old-style <article>; turn it into the new message layout
+  if(box.tagName==='ARTICLE'){
+    box.className='m-agent'
+    box.replaceChildren()
+    box.append(UI.avatar())
+    box=add(box,'div','','body')
+  }
   box.replaceChildren()
   const unsure=r.uncertain || r.rows?.length===0 && r.tool!=='draft_totals'
-  box.classList.toggle('uncertain',Boolean(unsure))
-  add(box,'b',unsure?'Limited information':r.source || 'Procurement')
-  if(unsure && r.source)add(box,'small',' · '+r.source)
-  if(r.tool)add(box,'small',' · '+r.tool)
-  if(r.elapsed)add(box,'small',' · '+r.elapsed+' s')
+  box.closest('.m-agent')?.classList.toggle('uncertain',Boolean(unsure))
+  const who=add(box,'div','','who')
+  add(who,'b','Proc')
+  const meta=[unsure?'Limited information':r.source || 'Procurement',r.tool,r.elapsed?r.elapsed+' s':''].filter(Boolean)
+  add(who,'small',meta.join(' · '))
+  if(trace?.length>1){
+    const t=add(box,'details','','trace')
+    add(t,'summary','✓ Completed '+trace.length+' steps')
+    const ul=add(t,'ul')
+    trace.forEach(s=>add(ul,'li',s))
+  }
   if(r.summary){
     renderAnswer(box,r.summary)
-    const evidence=add(box,'details')
+    const evidence=add(box,'details','','ev')
     add(evidence,'summary','Source details')
     add(evidence,'p',r.text)
   }else if(r.ai)renderAnswer(box,r.text)
-  else add(box,'p',r.text)
-  if(r.warning)add(box,'p',r.warning)
+  else add(box,'p',r.text,'lead')
+  if(r.warning)add(box,'p',r.warning,'note')
   if(r.rows?.length){
     const table=add(add(box,'div','','grid'),'table')
     const head=add(table,'tr')
@@ -165,21 +308,24 @@ function show(box,r,archived=false){
       row.forEach((value,i)=>{
         if(i===0 && r.selectable){
           const cell=add(tr,'td')
-          const review=add(cell,'button',value)
+          const review=add(cell,'button',value,'mini')
+          review.type='button'
           review.onclick=()=>send({question:'Review '+value},'Review '+value)
           const actions=add(cell,'div','','cell-actions')
           const link=r.drafts?.[value]
           if(link && /^https?:\/\//i.test(link)){
-            const open=add(actions,'a','Open ERPNext')
+            const open=add(actions,'a','Open ERPNext','mini')
             open.href=link
             open.target='_blank'
             open.rel='noopener noreferrer'
           }else if(r.poc && !archived){
-            const draft=add(actions,'button','Review POC draft','primary')
+            const draft=add(actions,'button','Review POC draft','mini pri')
+            draft.type='button'
             draft.onclick=()=>send({question:'Review POC draft '+value},'Review POC draft for '+value)
           }
           if(/^(CF25|ACC-PINV-|MAT-PRE-)/i.test(value)){
-            const match=add(actions,'button',value.startsWith('CF25')?'Check ERPNext':'Check Databricks')
+            const match=add(actions,'button',value.startsWith('CF25')?'Check ERPNext':'Check Databricks','mini')
+            match.type='button'
             match.onclick=()=>send({question:'Show corresponding data for '+value},match.textContent+' · '+value)
           }
         }else add(tr,'td',value)
@@ -187,21 +333,23 @@ function show(box,r,archived=false){
     }
   }
   if(r.next_page){
-    const next=add(box,'button','Next cases ›')
+    const next=add(box,'button','Next cases ›','btn')
+    next.type='button'
     next.onclick=()=>send({question:'Show top PO cases page '+r.next_page},'PO cases · page '+r.next_page)
   }
   if(r.link && /^https?:\/\//i.test(r.link)){
-    const a=add(box,'a','Open in ERPNext ↗')
+    const a=add(box,'a','Open in ERPNext ↗','btn')
     a.href=r.link
     a.target='_blank'
     a.rel='noopener noreferrer'
   }
   if(r.prepare && !archived){
-    const btn=add(box,'button','Create a debit note','primary')
+    const btn=add(box,'button','Create a debit note','btn pri')
+    btn.type='button'
     btn.onclick=()=>send({question:'Create a debit note for '+r.prepare},'Create a debit note for '+r.prepare)
   }
   if(r.preview){
-    const preview=add(box,'details')
+    const preview=add(box,'details','','preview')
     preview.open=true
     add(preview,'summary','Supplier email preview · internal test only')
     add(preview,'p',[r.preview.address || 'Sending disabled',r.preview.subject,r.preview.body].join('\n\n'))
@@ -213,9 +361,10 @@ function show(box,r,archived=false){
         '?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body.replace(/\n/g,'\r\n'))
       add(preview,'small',' Review the recipient and press Send in your email app.')
     }
-    if(r.email_id){
+    if(r.email_id && !archived){
       if(r.preview.attachment){
-        const file=add(preview,'button','View PDF attachment')
+        const file=add(preview,'button','View PDF attachment','mini')
+        file.type='button'
         file.onclick=async()=>{
           try{
             const res=await fetch('/email-attachment/'+encodeURIComponent(r.email_id)+
@@ -229,20 +378,29 @@ function show(box,r,archived=false){
         }
       }
       if(r.mail_provider==='Outlook')add(preview,'small','Microsoft may ask you to sign in with the test address. Only that mailbox will receive the message.')
-      const group=add(box,'div','','row')
+      const group=add(box,'div','','acts')
+      const buttons={}
       for(const decision of ['approve','reject']){
-        const btn=add(group,'button',decision==='approve'?'Send internal test email':'Discard email')
+        const btn=add(group,'button',decision==='approve'?'Send internal test email':'Discard email',decision==='approve'?'btn pri':'btn')
+        btn.type='button'
         btn.onclick=()=>send({decision,email_id:r.email_id},btn.textContent)
+        buttons[decision]=btn
       }
+      if(!archived)UI.showBar('Send the internal test email? Nothing goes to the supplier.',
+        'Send internal test email','Discard email',()=>buttons.approve.click(),()=>buttons.reject.click())
     }
   }
   if(r.id && !archived){
     pendingId=r.id
-    const group=add(box,'div','','row')
+    const group=add(box,'div','','acts')
+    const buttons={}
     for(const decision of ['approve','reject']){
-      const btn=add(group,'button',decision==='approve'?'Approve draft':'Reject',decision==='approve'?'primary':'')
+      const btn=add(group,'button',decision==='approve'?'Approve draft':'Reject',decision==='approve'?'btn pri':'btn')
+      btn.type='button'
       btn.onclick=()=>send({decision,id:r.id},btn.textContent)
+      buttons[decision]=btn
     }
+    UI.showBar('Approve or reject this draft?','Approve draft','Reject',()=>buttons.approve.click(),()=>buttons.reject.click())
   }
   if(r.text || r.summary){
     const copy=add(box,'button','Copy response','copy-response')
@@ -250,6 +408,7 @@ function show(box,r,archived=false){
     copy.title='Copy response text'
     copy.onclick=()=>copyText(r.summary || r.text,copy,'Copy response')
   }
+  if(!archived)settle(r,unsure)
 }
 async function send(body,label){
   if(busy || voice.listening)return
@@ -262,41 +421,60 @@ async function send(body,label){
   sendButton.disabled=true
   voice.reset(true)
   pendingId=null
-  document.querySelectorAll('article .row button').forEach(b=>b.disabled=true)
+  UI.hideBar()
+  document.querySelectorAll('.acts button').forEach(b=>b.disabled=true)
   input.value=''
   input.style.height=''
-  add(messages,'p',label,'user')
-  const box=add(messages,'article')
+  add(messages,'p',label,'m-user')
+  const row=add(messages,'div','','m-agent')
+  const avatar=UI.avatar('thinking')
+  row.append(avatar)
+  const box=add(row,'div','','body')
+  UI.live.add(avatar)
+  UI.setState('thinking')
+  UI.resetPanel()
   const stopProgress=watchProgress(body.request_id,working(box))
   main.scrollTop=main.scrollHeight
-  if(body.question && !body.reset && document.querySelector('#chatTitle')?.textContent==='New chat')setChatTitle(label.slice(0,70))
+  if(body.question && !body.reset && document.querySelector('#chatTitle')?.textContent==='New conversation')setChatTitle(label.slice(0,70))
   if(typeof closeSidebar==='function' && window.matchMedia('(max-width:820px)').matches)closeSidebar()
   try{
     const res=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Local-Chat':'1'},body:JSON.stringify(body)})
     if(!res.ok)throw Error()
     const result=await res.json()
+    await stopProgress.capture()
     if(body.reset){
       thread=crypto.randomUUID()
       messages.replaceChildren()
       document.body.classList.remove('chatting')
       main.scrollTop=0
-      setChatTitle('New chat')
+      setChatTitle('New conversation')
+      UI.setState('idle')
     }
     else{
       const follow=nearBottom()
-      show(box,{...result,elapsed:((performance.now()-start)/1000).toFixed(1)})
+      show(box,{...result,elapsed:((performance.now()-start)/1000).toFixed(1)},false,stopProgress.list())
       if(follow)main.scrollTop=main.scrollHeight
     }
     if(typeof refreshChats==='function')refreshChats()
   }catch{
-    box.textContent='Connection interrupted. Check the local server and try again. Verify ERPNext before repeating any approval.'
+    box.replaceChildren()
+    const who=add(box,'div','','who')
+    add(who,'b','Proc')
+    const card=add(box,'div','','card')
+    add(card,'p','Connection interrupted. Check the local server and try again. Verify ERPNext before repeating any approval.')
     if(body.question && !body.reset){
-      const retry=add(box,'button','Retry question','retry-request')
+      const retry=add(card,'button','Retry question','btn retry-request')
       retry.type='button'
       retry.onclick=()=>send({question:body.question},label)
     }
+    UI.setState('error')
+    setTimeout(()=>{if(!busy)UI.setState('idle')},3500)
   }finally{
     stopProgress()
+    if(stopProgress.list().length)UI.steps(document.querySelector('#tl'),stopProgress.list(),true)
+    UI.live.delete(avatar)
+    if(box._mini)UI.live.delete(box._mini)
+    avatar.dataset.state='idle'
     busy=false
     voice.reset(false)
     syncSubmit()

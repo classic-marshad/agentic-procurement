@@ -29,7 +29,8 @@ function page(supported=true){
   const elements={'#mic':mic,'#voiceStatus':status,form,input}
   const context=vm.createContext({
     window:{webkitSpeechRecognition:supported?Speech:null,addEventListener(){}},
-    document:{querySelector:s=>elements[s],querySelectorAll:()=>[]},
+    document:{querySelector:s=>elements[s],querySelectorAll:()=>[],documentElement:{dataset:{}}},
+    addEventListener(){},matchMedia(){return {matches:false}},
     setTimeout(fn,ms){timers.set(++id,{fn,at:now+ms});return id},
     clearTimeout(key){timers.delete(key)},clearInterval(){}
   })
@@ -95,7 +96,7 @@ test('formats answers safely and shows an agent activity timeline',()=>{
   const tags=[]
   context.document.createElement=localName=>{
     tags.push(localName)
-    return {localName,append(){},setAttribute(){}}
+    return {localName,dataset:{},append(){},setAttribute(){},replaceChildren(){},classList:{contains(){return false}}}
   }
   const box={append(){}}
   context.renderAnswer(box,'## Result\n- **One**\n- Two\n| A | B |\n| --- | --- |\n| 1 | 2 |\n*Emphasis* [Docs](https://example.com) [Bad](javascript:alert(1))\n> Quote\n---\n```js\nlet x=1\n```\n<img src=x>')
@@ -103,7 +104,7 @@ test('formats answers safely and shows an agent activity timeline',()=>{
   assert.equal(tags.filter(t=>t==='a').length,1)
   assert.ok(!tags.includes('img'))
   context.working(box)
-  assert.ok(tags.includes('ol'))
+  assert.ok(tags.includes('ul'))
   assert.ok(tags.includes('li'))
-  assert.equal(tags.filter(t=>t==='i').length,0)
+  assert.ok(tags.includes('i'))
 })
