@@ -93,6 +93,17 @@ def preview(c):
             "No linked ERPNext PO or invoice, posting, stock movement or email. Do not submit.")
 
 
+def review_details(c):
+    """Structured, verified approval facts for the chat UI."""
+    return dict(kind="poc_draft", po=c["po"], supplier=c["supplier"],
+                overbilled=f"JOD {c['gross']:,.2f}",
+                prior_adjustments=f"JOD {c['adjusted']:,.2f}",
+                recovery=f"JOD {c['amount']:,.2f}",
+                supplier_action=(f"Use existing ERPNext supplier {c['supplier_id']}" if c.get("supplier_id")
+                                 else f"Create supplier {c['supplier']} in local ERPNext"),
+                company=COMPANY, demo_item=ITEM, conversion_rate=f"{RATE} INR/JOD")
+
+
 def create(api, case, *, approved=False):
     require(approved is True, "Explicit approval required")
     po = case["po"]

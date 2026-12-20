@@ -220,6 +220,46 @@ function renderAnswer(parent,text){
     }else inline(add(root,'p'),line)
   }
 }
+function renderReview(parent,review){
+  const card=add(parent,'div','','card ask review-card')
+  const head=add(card,'div','','ch')
+  add(head,'h3','Review POC debit note draft')
+  add(head,'span','Approval required','chip warn')
+  add(head,'span','Unposted draft','chip info')
+  const facts=add(card,'dl','','kv')
+  for(const [label,value] of [
+    ['Purchase order',review.po],['Supplier',review.supplier],
+    ['Overbilled',review.overbilled],['Prior adjustments',review.prior_adjustments],
+    ['Proposed recovery',review.recovery]
+  ]){
+    add(facts,'dt',label)
+    add(facts,'dd',value,label==='Proposed recovery'?'big':'')
+  }
+  add(card,'p',review.supplier_action,'review-supplier')
+  const setup=add(card,'details','','review-setup')
+  add(setup,'summary','Demo setup and safeguards')
+  const list=add(setup,'ul')
+  for(const detail of [
+    'Company: '+review.company,
+    'Accounting item: '+review.demo_item,
+    'Illustrative conversion: '+review.conversion_rate,
+    'No linked ERPNext PO or invoice, posting, stock movement, or email. Do not submit.'
+  ])add(list,'li',detail)
+}
+function renderEmailResult(parent,result){
+  const card=add(parent,'div','','card ok email-result')
+  const head=add(card,'div','','ch')
+  add(head,'h3','Test email submitted')
+  add(head,'span','Internal test','chip ok')
+  add(card,'p','Your approved message was submitted for delivery to the internal test inbox. Check Inbox or Junk; delivery is not confirmed yet.')
+  const details=add(card,'details')
+  add(details,'summary','Message details')
+  const facts=add(details,'dl','','kv')
+  for(const [label,value] of [
+    ['Recipient',result.recipient],['Debit note',result.draft_ref],
+    ['Attachment',result.attachment]
+  ])if(value){add(facts,'dt',label);add(facts,'dd',value)}
+}
 /* run card: robot + shimmering title + progress bar + live steps */
 function working(box){
   const status=add(box,'div','','run')
@@ -282,7 +322,7 @@ function show(box,r,archived=false,trace=null){
   const unsure=r.uncertain || r.rows?.length===0 && r.tool!=='draft_totals'
   box.closest('.m-agent')?.classList.toggle('uncertain',Boolean(unsure))
   const who=add(box,'div','','who')
-  add(who,'b','Proc')
+  add(who,'b','Ari')
   const meta=[unsure?'Limited information':r.source || 'Procurement',r.tool,r.elapsed?r.elapsed+' s':''].filter(Boolean)
   add(who,'small',meta.join(' · '))
   if(trace?.length>1){
@@ -291,7 +331,9 @@ function show(box,r,archived=false,trace=null){
     const ul=add(t,'ul')
     trace.forEach(s=>add(ul,'li',s))
   }
-  if(r.summary){
+  if(r.review?.kind==='poc_draft')renderReview(box,r.review)
+  else if(r.email_result?.status==='submitted')renderEmailResult(box,r.email_result)
+  else if(r.summary){
     renderAnswer(box,r.summary)
     const evidence=add(box,'details','','ev')
     add(evidence,'summary','Source details')
@@ -352,7 +394,14 @@ function show(box,r,archived=false,trace=null){
     const preview=add(box,'details','','preview')
     preview.open=true
     add(preview,'summary','Supplier email preview · internal test only')
-    add(preview,'p',[r.preview.address || 'Sending disabled',r.preview.subject,r.preview.body].join('\n\n'))
+    const mail=add(preview,'div','','mail')
+    for(const [label,value] of [['To',r.preview.address || 'Sending disabled'],
+                                ['Subject',r.preview.subject]]){
+      const row=add(mail,'div','','row')
+      add(row,'span',label)
+      add(row,'b',value)
+    }
+    add(mail,'p',r.preview.body)
     if(r.preview.attachment)add(preview,'p','PDF attachment · '+r.preview.attachment)
     if(r.preview.address && !r.email_id){
       const compose=add(preview,'a','Open in email app ↗')
@@ -459,7 +508,7 @@ async function send(body,label){
   }catch{
     box.replaceChildren()
     const who=add(box,'div','','who')
-    add(who,'b','Proc')
+    add(who,'b','Ari')
     const card=add(box,'div','','card')
     add(card,'p','Connection interrupted. Check the local server and try again. Verify ERPNext before repeating any approval.')
     if(body.question && !body.reset){

@@ -36,6 +36,8 @@ class PocTests(unittest.TestCase):
         self.assertEqual(len(result["rows"][0]), 13)
         result = self.review()
         self.assertIn("38.00", result["text"])
+        self.assertEqual(result["review"]["recovery"], "JOD 38.00")
+        self.assertEqual(result["review"]["po"], self.po)
         self.api.request.side_effect = [[], {"name": "DN1"}]
         self.api.invoice.return_value = dict(**poc.fields.values({k:str(v) for k,v in self.row.items()}),
             name="DN1", bill_no="POC-"+self.po, credit_to=poc.PAYABLE, party_account_currency="JOD",

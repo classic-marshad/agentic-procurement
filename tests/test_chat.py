@@ -6,6 +6,12 @@ from chat import app
 
 
 class ChatTests(unittest.TestCase):
+    def test_email_html_escapes_supplier_name(self):
+        from app.notifications.email import poc_email_html
+        message = poc_email_html("CF25/PO1", "A&B <Ltd>", "DRAFT-1", 42)
+        self.assertIn("A&amp;B &lt;Ltd&gt;", message)
+        self.assertNotIn("<Ltd>", message)
+
     def setUp(self):
         self.enterContext(patch.dict("os.environ", GROQ_API_KEY="", SMTP_HOST="", SUPPLIER_MAIL_PROVIDER="smtp"))
         self.client = app.test_client()
@@ -137,6 +143,8 @@ class ChatTests(unittest.TestCase):
             reply = self.send(question="Preview supplier email for ACC-PINV-2026-00123")
             self.assertEqual(reply["preview"]["address"], "me@example.test")
             self.assertIn("JOD 42.00", reply["preview"]["body"])
+            self.assertIn("Draft debit note for review", reply["preview"]["html"])
+            self.assertIn("JOD 42.00", reply["preview"]["html"])
             self.assertNotIn("email_id", reply)
             for question in ("send a mail", "send email", "send a mail to supplier for this draft"):
                 followup = self.send(question=question)
@@ -180,13 +188,19 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(pdf.data.startswith(b"%PDF"))
             result = self.send(email_id=reply["email_id"], decision="approve",
                                address="other@example.test", thread=thread)
-            self.assertIn("Microsoft Graph accepted", result["text"])
+            self.assertEqual(result["email_result"]["status"], "submitted")
+            self.assertIn("delivery is not confirmed", result["text"])
+            self.assertNotIn("Graph", result["text"])
             self.send(email_id=reply["email_id"], decision="approve", thread=thread)
             self.assertEqual(self.client.get(path, headers={"X-Local-Chat":"1"}).status_code, 404)
             run.assert_called_once()
             self.assertIn(b"me@example.test", run.call_args.kwargs["input"])
             self.assertNotIn(b"other@example.test", run.call_args.kwargs["input"])
             self.assertIn(b"JVBER", run.call_args.kwargs["input"])
+            self.assertIn(b'"html": "<!doctype html>', run.call_args.kwargs["input"])
+            import subprocess
+            self.assertEqual(run.call_args.kwargs["creationflags"],
+                             getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.write.assert_not_called()
 
     def test_internal_email_approval_and_replay(self):

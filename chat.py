@@ -459,7 +459,8 @@ def approval(state):
     c = state["case"]
     if c.get("poc"):
         progress("Preparing the POC debit note for your approval")
-        choice = interrupt(dict(source="ERPNext · POC", text=poc.preview(c)))
+        choice = interrupt(dict(source="ERPNext · POC", text=poc.preview(c),
+                                review=poc.review_details(c)))
         if choice != "approve":
             return {"reply": {"text": "Rejected. No draft created."}}
         progress("Creating the approved draft in ERPNext")
@@ -657,9 +658,12 @@ def chat():
                 from app.notifications import attachment
                 file = (attachment.filename(doc), attachment.render(doc))
             progress("Sending the approved email through the configured provider", progress_key)
-            provider = email.send("SUPPLIER", preview["address"], preview["subject"], preview["body"], file=file)
-            suffix = f" with {file[0]}" if file else ""
-            return {"text": f"{provider} accepted the internal test email{suffix} for {preview['address']}. Check the inbox for delivery."}
+            email.send("SUPPLIER", preview["address"], preview["subject"], preview["body"],
+                       file=file, html_body=preview.get("html"))
+            return {"source": "Email", "text": "Your internal test email was submitted for delivery. "
+                    "Check Inbox or Junk; delivery is not confirmed yet.",
+                    "email_result": {"status": "submitted", "recipient": preview["address"],
+                                     "draft_ref": draft_ref, "attachment": file[0] if file else ""}}
         except email.OutlookError as exc:
             return {"text": str(exc)}
         except ValueError as exc:

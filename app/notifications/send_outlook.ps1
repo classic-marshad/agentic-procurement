@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 $preview = [Console]::In.ReadToEnd() | ConvertFrom-Json
-[Console]::Title = 'Procurement - Microsoft sign-in for approved test email'
 $module = Join-Path $PSScriptRoot '..\..\instance\graph-2.42.0\Microsoft.Graph.Authentication.psd1'
 Import-Module $module
 try {
@@ -16,7 +15,7 @@ try {
     $message = @{
         message = @{
             subject = $preview.subject
-            body = @{ contentType = 'Text'; content = $preview.body }
+            body = @{ contentType = $(if ($preview.html) { 'HTML' } else { 'Text' }); content = $(if ($preview.html) { $preview.html } else { $preview.body }) }
             toRecipients = @(@{emailAddress = @{address = $preview.address}})
         }
         saveToSentItems = $true
