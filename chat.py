@@ -2,6 +2,7 @@
 import re
 import secrets
 import hashlib
+from contextvars import ContextVar
 from decimal import Decimal
 from threading import Lock
 from time import monotonic
@@ -26,6 +27,35 @@ app.config.update(SECRET_KEY=secrets.token_hex(), SESSION_COOKIE_SAMESITE="Stric
 pending = {}
 conversations = {}
 lock = Lock()
+progress_lock = Lock()
+progress_updates = {}
+active_progress = ContextVar("active_progress", default=None)
+
+
+def progress(stage, key=None):
+    key = key or active_progress.get()
+    if not key:
+        return
+    with progress_lock:
+        item = progress_updates.get(key)
+        if item and item["stage"] != stage:
+            item["stage"] = stage
+            item["steps"].append(stage)
+            item["steps"] = item["steps"][-5:]
+            item["updated"] = monotonic()
+
+
+@app.get("/chat/progress/<request_id>")
+def chat_progress(request_id):
+    if not session.get("sid") or request.headers.get("X-Local-Chat") != "1":
+        abort(403)
+    if not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+        abort(400)
+    with progress_lock:
+        item = progress_updates.get((session["sid"], request_id))
+        if not item:
+            return {"steps": []}
+        return {"steps": list(item["steps"])}
 
 
 class State(TypedDict, total=False):
@@ -44,6 +74,7 @@ class State(TypedDict, total=False):
 
 
 def recent(kind, prompt=""):
+    progress("Reading recent " + kind.lower() + " records in ERPNext")
     docs = ERPNext().recent(kind)
     return {"reply": dict(source="ERPNext", text=prompt + (
         f"Latest {kind} records. Select a document to review it." if docs else f"No visible {kind} records."),
@@ -58,7 +89,9 @@ def describe(doc):
 
 
 def warehouse_details(ref):
+    progress("Querying Databricks invoice evidence")
     rows = invoice_details.invoke({"document": ref})
+    progress("Checking matching purchase invoices in ERPNext")
     api = ERPNext()
     links = {}
     for row in rows:
@@ -98,6 +131,7 @@ def verify_warehouse(case, doc):
 
 
 def find_invoice():
+    progress("Checking recent ERPNext invoices for overcharges")
     api = ERPNext()
     existing = None
     checked = []
@@ -117,6 +151,15 @@ def find_invoice():
 
 
 def model_tool(state, name, args, selected):
+    names = {"linked_records": "Matching records across Databricks and ERPNext",
+             "supplier_summary": "Ranking suppliers in Databricks",
+             "overbilling_cases": "Querying overbilling cases in Databricks",
+             "invoice_details": "Reading invoice evidence in Databricks",
+             "investigate": "Investigating the ERPNext invoice",
+             "propose": "Checking debit note eligibility in ERPNext",
+             "review": "Reading the selected document",
+             "draft_totals": "Calculating verified session draft totals"}
+    progress(names.get(name, "Running " + name.replace("_", " ") + " tool"))
     if name == "linked_records":
         ref = mapping.reference(state) or selected
         if not ref and not state.get("choices"):
@@ -171,6 +214,7 @@ def email_intent(q):
 
 
 def supplier_email(state):
+    progress("Checking the debit note and email eligibility in ERPNext")
     question = state["question"]
     if re.search(r"\bFINANCE\b", question, re.I) and not re.search(r"\b(?:SUPPLIER|VENDOR)\b", question, re.I):
         return mapping.unknown("This action prepares the supplier test email. Finance notification is handled separately when an eligible draft is approved.")
@@ -192,6 +236,7 @@ def supplier_email(state):
         return mapping.unknown("Choose a POC debit note draft or provide its ACC-PINV number.")
     doc = api.invoice(ref)
     try:
+        progress("Preparing the supplier email and PDF preview")
         preview = email.poc_preview(doc)
         from app.notifications import attachment
         attachment.render(doc)
@@ -204,6 +249,7 @@ def supplier_email(state):
 
 
 def route(state):
+    progress("Choosing the next procurement step")
     q = state["question"].upper()
     if email_intent(q):
         return supplier_email(state)
@@ -256,7 +302,8 @@ def route(state):
     if re.search(r"\b(?:CREATE|MAKE|RAISE|GENERATE|PREPARE|ISSUE|PROPOSE|DRAFT)\b", q) and re.search(r"\bDEBIT[\s-]*NOTE\b", q):
         return rules(state)
     if agent.enabled():
-        return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc))
+        return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
+                             on_progress=progress)
     result = rules(state)
     if result.get("reply", {}).get("text", "").startswith("Try "):
         result["reply"] = agent.clarification("General answers need a configured Groq key. I can still look up invoices and overbilling cases.")
@@ -302,6 +349,7 @@ def rules(state):
 
 
 def resolve_po(state):
+    progress("Finding the purchase order in ERPNext")
     po = state["requested_po"]
     api = ERPNext()
     names = api.invoices_for_po(po)
@@ -319,6 +367,7 @@ def resolve_po(state):
 
 
 def review_invoice(api, name, create, po=None):
+    progress("Verifying invoice, receipt and prior adjustments in ERPNext")
     doc = api.invoice(name)
     if po and (doc["name"] != name or doc["docstatus"] != 1 or doc["is_return"]
                or not any(i.get("purchase_order") == po for i in doc["items"])):
@@ -379,6 +428,7 @@ def lookup(q, orders, debit, filters=None):
     if not orders and ("PURCHASE ORDER" in q or "ERPNEXT" in q and "PO" in q):
         return recent("Purchase Order")
     if orders or re.search(r"\b(POs?|ORDERS?|CASES?)\b", q, re.I):
+        progress("Querying overbilling cases in Databricks")
         cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None, "limit": 20, **(filters or {})})
         next_page = filters["offset_rows"] // 20 + 2 if filters and "offset_rows" in filters and len(cases) > 20 else None
         cases = cases[:20]
@@ -393,6 +443,7 @@ def lookup(q, orders, debit, filters=None):
                               rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
                                      *[str(r[k]) for k in poc.FIELDS[1:-1]]] for r in cases])}
     if re.search(r"SUPPLIER|VENDOR|(?:OVER|POWER)[ -]*BILL|OVERCHARG|RECOVER", q):
+        progress("Ranking supplier overbilling in Databricks")
         data = supplier_summary.invoke(filters or {})
         return {"reply": dict(source="Databricks",
                               text=f"Showing {len(data)} ranked supplier groups with potential overbilling. "
@@ -406,9 +457,11 @@ def lookup(q, orders, debit, filters=None):
 def approval(state):
     c = state["case"]
     if c.get("poc"):
+        progress("Preparing the POC debit note for your approval")
         choice = interrupt(dict(source="ERPNext · POC", text=poc.preview(c)))
         if choice != "approve":
             return {"reply": {"text": "Rejected. No draft created."}}
+        progress("Creating the approved draft in ERPNext")
         return {"reply": poc.create(ERPNext(), c, approved=True)}
     finance = state.get("finance", "")
     choice = interrupt(dict(source="ERPNext", text=(
@@ -422,8 +475,10 @@ def approval(state):
     if choice != "approve":
         return {"reply": {"text": "Rejected. No draft created."}}
     api = ERPNext()
+    progress("Rechecking records before creating the approved draft")
     if c["po"].upper().startswith("CF25"):
         verify_warehouse(c, api.invoice(c["invoice"]))
+    progress("Creating the approved draft in ERPNext")
     result = create_draft(api, c, approved=True)
     text, _, link = result.partition(" | ")
     status, preview = email.notify(c, text, link, finance)
@@ -563,6 +618,21 @@ def chat():
         abort(400)
     owner = archive_owner() if thread else None
     sid = (session["sid"], thread) if thread else session["sid"]
+    request_id = body.get("request_id")
+    if request_id is not None:
+        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+            abort(400)
+        progress_key = (session["sid"], request_id)
+        with progress_lock:
+            for key in list(progress_updates):
+                if (key[0] == session["sid"] and key != progress_key
+                        or progress_updates[key]["updated"] < monotonic() - 600):
+                    del progress_updates[key]
+            progress_updates[progress_key] = {"stage": "Connecting to the local agent",
+                                               "steps": ["Connecting to the local agent"],
+                                               "updated": monotonic()}
+    else:
+        progress_key = None
     if "email_id" in body:
         if not isinstance(body["email_id"], str) or body.get("decision") not in ("approve", "reject"):
             abort(400)
@@ -576,13 +646,16 @@ def chat():
         if body["decision"] == "reject":
             return {"text": "Email discarded. The draft is unchanged."}
         try:
+            progress("Verifying the approved email against the ERPNext draft", progress_key)
             doc = ERPNext().invoice(draft_ref) if draft_ref else None
             if doc and email.poc_preview(doc) != preview:
                 return {"text": "Draft details changed. Review the email again. Nothing was sent."}
             file = None
             if doc:
+                progress("Generating the debit note PDF attachment", progress_key)
                 from app.notifications import attachment
                 file = (attachment.filename(doc), attachment.render(doc))
+            progress("Sending the approved email through the configured provider", progress_key)
             provider = email.send("SUPPLIER", preview["address"], preview["subject"], preview["body"], file=file)
             suffix = f" with {file[0]}" if file else ""
             return {"text": f"{provider} accepted the internal test email{suffix} for {preview['address']}. Check the inbox for delivery."}
@@ -610,6 +683,7 @@ def chat():
         memory = conversations[sid]
         memory["expiry"] = monotonic() + 3600
         if body.get("reset") is True and "decision" not in body:
+            progress("Starting a new chat", progress_key)
             pending.pop(sid, None)
             conversations.pop(sid, None)
             return {"text": "Chat cleared."}
@@ -629,6 +703,7 @@ def chat():
                     "choices": memory["choices"],
                     "history": [m for turn in memory["turns"] for m in turn],
                     "drafts": dict(memory["drafts"]), "finance": email.recipient("FINANCE")}
+    progress_token = active_progress.set(progress_key)
     try:
         result = graph.invoke(data, {"configurable": {"thread_id": token}})
         if not result.get("__interrupt__"):
@@ -678,6 +753,8 @@ def chat():
     except Exception as exc:
         return {"text": f"Request failed ({type(exc).__name__}). Check the document ID and connection. "
                 "Verify ERPNext before retrying a draft."}
+    finally:
+        active_progress.reset(progress_token)
 
 
 if __name__ == "__main__":

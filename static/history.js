@@ -3,31 +3,42 @@ const sidebar=document.querySelector('#sidebar'), menu=document.querySelector('#
 const conversationList=document.querySelector('#conversationList'), chatSearch=document.querySelector('#chatSearch')
 const chatPane=document.querySelector('.chat-pane'), sidebarScrim=document.querySelector('#sidebarScrim')
 let savedChats=[]
+try{document.body.classList.toggle('sidebar-collapsed',localStorage.getItem('sidebar-collapsed')==='1')}catch{}
 
 function syncSidebarAccess(){
   const mobile=window.matchMedia('(max-width:820px)').matches
-  const open=document.body.classList.contains('sidebar-open')
-  sidebar.inert=mobile && !open
+  if(!mobile)document.body.classList.remove('sidebar-open')
+  const open=mobile?document.body.classList.contains('sidebar-open'):
+    !document.body.classList.contains('sidebar-collapsed')
+  sidebar.inert=!open
   chatPane.inert=mobile && open
-  sidebarScrim.inert=!open
+  sidebarScrim.inert=!(mobile && open)
+  menu?.setAttribute('aria-expanded',String(open))
+  menu?.setAttribute('aria-label',open?'Hide conversations':'Show conversations')
+  menu.title=open?'Hide conversations':'Show conversations'
 }
 function closeSidebar(){
-  const wasOpen=document.body.classList.contains('sidebar-open')
-  document.body.classList.remove('sidebar-open')
-  menu?.setAttribute('aria-expanded','false')
+  if(window.matchMedia('(max-width:820px)').matches)document.body.classList.remove('sidebar-open')
+  else{
+    document.body.classList.add('sidebar-collapsed')
+    try{localStorage.setItem('sidebar-collapsed','1')}catch{}
+  }
   syncSidebarAccess()
-  if(wasOpen)menu?.focus()
+  menu?.focus()
 }
 function openSidebar(){
-  document.body.classList.add('sidebar-open')
-  menu?.setAttribute('aria-expanded','true')
+  if(window.matchMedia('(max-width:820px)').matches)document.body.classList.add('sidebar-open')
+  else{
+    document.body.classList.remove('sidebar-collapsed')
+    try{localStorage.setItem('sidebar-collapsed','0')}catch{}
+  }
   syncSidebarAccess()
-  document.querySelector('#sidebarClose')?.focus()
+  if(window.matchMedia('(max-width:820px)').matches)document.querySelector('#sidebarClose')?.focus()
 }
-if(menu)menu.onclick=()=>document.body.classList.contains('sidebar-open')?closeSidebar():openSidebar()
+if(menu)menu.onclick=()=>menu.getAttribute('aria-expanded')==='true'?closeSidebar():openSidebar()
 document.querySelector('#sidebarClose')?.addEventListener('click',closeSidebar)
 document.querySelector('#sidebarScrim')?.addEventListener('click',closeSidebar)
-document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSidebar()})
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && document.body.classList.contains('sidebar-open'))closeSidebar()})
 window.addEventListener('resize',syncSidebarAccess)
 syncSidebarAccess()
 
@@ -96,7 +107,7 @@ function renderChats(){
           show(add(messages,'article'),turn.reply,true)
         }
         renderChats()
-        closeSidebar()
+        if(window.matchMedia('(max-width:820px)').matches)closeSidebar()
         main.scrollTop=main.scrollHeight
         input.focus()
       }catch{

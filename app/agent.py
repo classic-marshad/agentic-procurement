@@ -168,7 +168,7 @@ def grounded(answer, evidence):
     return True
 
 
-def respond(state, execute):
+def respond(state, execute, on_progress=None):
     context = []
     budget = 6200
     for msg in reversed(state.get("history", [])):
@@ -215,6 +215,9 @@ def respond(state, execute):
     selected = state.get("previous", "")
     for turn in range(5):
         try:
+            if on_progress:
+                on_progress("Asking Groq to choose tools and compose an answer" if turn == 0 else
+                            "Asking Groq to explain the verified results")
             message = complete(messages, **({"tools": SCHEMAS} if turn < 4 else {}))
         except ModelError as exc:
             if result is None:

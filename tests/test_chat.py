@@ -21,6 +21,16 @@ class ChatTests(unittest.TestCase):
     def send(self, **body):
         return self.client.post("/chat", json=body, headers={"X-Local-Chat": "1"}).get_json()
 
+    def test_progress_reports_real_erpnext_step(self):
+        request_id = "e7ff8fb0-49b6-4bb6-b4a8-19c04f6054be"
+        self.send(question="List invoices", request_id=request_id)
+        response = self.client.get("/chat/progress/" + request_id,
+                                   headers={"X-Local-Chat": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Reading recent purchase invoice records in ERPNext",
+                      response.get_json()["steps"])
+        self.assertEqual(self.client.get("/chat/progress/" + request_id).status_code, 403)
+
     @patch.dict("os.environ", GROQ_API_KEY="test")
     @patch("app.agent.groq_post")
     def test_transcription_is_separate_from_chat(self, post):
@@ -54,12 +64,18 @@ class ChatTests(unittest.TestCase):
 
     def test_model_review(self):
         post = self.model("review")
-        reply = self.send(question="Anything unusual on ACC-PINV-2026-00123?")
+        request_id = "d7d1aab2-d379-4baa-8da6-047c5d50d26e"
+        reply = self.send(question="Anything unusual on ACC-PINV-2026-00123?",
+                          request_id=request_id)
         self.assertIn("rate difference", reply["summary"])
         tool = post.call_args.kwargs["json"]["messages"][-1]
         self.assertEqual(tool["role"], "tool")
         self.assertIn("10,000", tool["content"])
         self.assertNotIn("localhost", tool["content"])
+        steps = self.client.get("/chat/progress/" + request_id,
+                                headers={"X-Local-Chat": "1"}).get_json()["steps"]
+        self.assertTrue(any("Groq" in step for step in steps))
+        self.assertTrue(any("ERPNext" in step for step in steps))
         self.write.assert_not_called()
 
     @patch.dict("os.environ", GROQ_API_KEY="test")

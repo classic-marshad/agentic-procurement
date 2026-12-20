@@ -90,7 +90,7 @@ test('continuous speech resets five-second silence and survives browser endpoint
   assert.equal(p.input.value,'show orders')
 })
 
-test('formats answers safely and shows a working status',()=>{
+test('formats answers safely and shows an agent activity timeline',()=>{
   const {context}=page(false)
   const tags=[]
   context.document.createElement=localName=>{
@@ -102,6 +102,8 @@ test('formats answers safely and shows a working status',()=>{
   for(const tag of ['h2','ul','strong','em','a','table','th','td','blockquote','hr','pre','code'])assert.ok(tags.includes(tag))
   assert.equal(tags.filter(t=>t==='a').length,1)
   assert.ok(!tags.includes('img'))
-  context.working(box,{question:'Hello'})
-  assert.equal(tags.filter(t=>t==='i').length,3)
+  context.working(box)
+  assert.ok(tags.includes('ol'))
+  assert.ok(tags.includes('li'))
+  assert.equal(tags.filter(t=>t==='i').length,0)
 })

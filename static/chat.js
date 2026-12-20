@@ -108,17 +108,37 @@ function renderAnswer(parent,text){
     }else inline(add(root,'p'),line)
   }
 }
-function working(box,body){
-  const q=body.question || ''
-  const label=body.reset?'Clearing chat':body.email_id?'Processing email decision':
-    body.decision==='approve'?'Verifying the draft request':body.decision?'Recording your decision':
-    /^show top po cases/i.test(q)?'Looking up purchase orders':
-    /^review poc draft/i.test(q)?'Checking Databricks and ERPNext':
-    /^show debit notes/i.test(q)?'Checking ERPNext':'Working on your question'
-  const status=add(box,'div','','working')
+function working(box){
+  const status=add(box,'div','','agent-progress')
   status.setAttribute('role','status')
-  add(status,'span',label)
-  for(let i=0;i<3;i++)add(status,'i').setAttribute('aria-hidden','true')
+  status.setAttribute('aria-live','polite')
+  const head=add(status,'div','','agent-progress-head')
+  add(head,'span','','agent-orbit').setAttribute('aria-hidden','true')
+  add(head,'span','Agent activity')
+  add(status,'div','','agent-progress-line').setAttribute('aria-hidden','true')
+  const steps=add(status,'ol','','agent-progress-steps')
+  add(steps,'li','Connecting to the local agent')
+  return steps
+}
+function watchProgress(requestId,steps){
+  let stopped=false,timer
+  async function poll(){
+    if(stopped)return
+    try{
+      const response=await fetch('/chat/progress/'+requestId,{headers:{'X-Local-Chat':'1'},cache:'no-store'})
+      if(response.ok){
+        const data=await response.json()
+        if(!stopped && Array.isArray(data.steps) && data.steps.length){
+          steps.replaceChildren()
+          for(const step of data.steps.slice(-5))add(steps,'li',step)
+          if(nearBottom())main.scrollTop=main.scrollHeight
+        }
+      }
+    }catch{}
+    if(!stopped)timer=setTimeout(poll,900)
+  }
+  timer=setTimeout(poll,300)
+  return ()=>{stopped=true;clearTimeout(timer)}
 }
 function show(box,r,archived=false){
   box.replaceChildren()
@@ -238,6 +258,7 @@ async function send(body,label){
   const start=performance.now()
   thread ||= crypto.randomUUID()
   body.thread=thread
+  body.request_id=crypto.randomUUID()
   sendButton.disabled=true
   voice.reset(true)
   pendingId=null
@@ -246,10 +267,10 @@ async function send(body,label){
   input.style.height=''
   add(messages,'p',label,'user')
   const box=add(messages,'article')
-  working(box,body)
+  const stopProgress=watchProgress(body.request_id,working(box))
   main.scrollTop=main.scrollHeight
   if(body.question && !body.reset && document.querySelector('#chatTitle')?.textContent==='New chat')setChatTitle(label.slice(0,70))
-  if(typeof closeSidebar==='function')closeSidebar()
+  if(typeof closeSidebar==='function' && window.matchMedia('(max-width:820px)').matches)closeSidebar()
   try{
     const res=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Local-Chat':'1'},body:JSON.stringify(body)})
     if(!res.ok)throw Error()
@@ -275,6 +296,7 @@ async function send(body,label){
       retry.onclick=()=>send({question:body.question},label)
     }
   }finally{
+    stopProgress()
     busy=false
     voice.reset(false)
     syncSubmit()
