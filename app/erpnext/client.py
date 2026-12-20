@@ -69,9 +69,11 @@ class ERPNext:
             raise ValueError("Too many linked rows. Review a specific ERPNext invoice ID.")
         return list(dict.fromkeys(row["name"] for row in rows))
 
-    def recent(self, kind):
+    def recent(self, kind, limit=20):
         if kind not in ("Purchase Invoice", "Debit Note", "Purchase Order", "Purchase Receipt"):
             raise ValueError("Unsupported document type")
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("ERPNext list size must be between 1 and 50")
         filters = [["docstatus", "!=", 2]]
         resource = kind
         if kind in ("Purchase Invoice", "Debit Note"):
@@ -80,7 +82,7 @@ class ERPNext:
         return self.request(resource, params={
             "filters": json.dumps(filters),
             "fields": json.dumps(["name", "supplier", "supplier_name", "status", "currency", "grand_total"]),
-            "order_by": "modified desc", "limit_page_length": 20,
+            "order_by": "modified desc", "limit_page_length": limit,
         })
 
     def source(self, kind, name):

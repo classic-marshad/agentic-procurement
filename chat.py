@@ -73,11 +73,19 @@ class State(TypedDict, total=False):
     reply: dict
 
 
-def recent(kind, prompt=""):
+def recent(kind, prompt="", limit=None):
     progress("Reading recent " + kind.lower() + " records in ERPNext")
-    docs = ERPNext().recent(kind)
+    docs = ERPNext().recent(kind, limit=limit) if limit is not None else ERPNext().recent(kind)
+    if limit is not None:
+        description = (f"Showing {len(docs)} of the {limit} requested recent ERPNext {kind.lower()} "
+                       f"records." if docs else f"No recent ERPNext {kind.lower()} records are visible.")
+        if docs and len(docs) < limit:
+            description += " This recent list has fewer matches; it is not a count of every record in ERPNext."
+    else:
+        description = (f"Latest {kind} records. Select a document to review it." if docs
+                       else f"No visible {kind} records.")
     return {"reply": dict(source="ERPNext", text=prompt + (
-        f"Latest {kind} records. Select a document to review it." if docs else f"No visible {kind} records."),
+        description),
         columns=[kind, "Supplier", "Status", "Currency", "Total"], selectable=True,
         rows=[[d["name"], d.get("supplier_name") or d["supplier"], d["status"], d["currency"], f"{d['grand_total']:,.2f}"]
               for d in docs])}
@@ -88,9 +96,9 @@ def describe(doc):
             f"{doc['currency']} {doc['grand_total']:,.2f}")
 
 
-def warehouse_details(ref):
+def warehouse_details(ref, limit=20):
     progress("Querying Databricks invoice evidence")
-    rows = invoice_details.invoke({"document": ref})
+    rows = invoice_details.invoke({"document": ref, "limit": limit})
     progress("Checking matching purchase invoices in ERPNext")
     api = ERPNext()
     links = {}
@@ -103,7 +111,7 @@ def warehouse_details(ref):
                 links[po] = "ERPNext check unavailable"
     return {"selected": ref if ref.startswith("CF25") else "", "reply": dict(
         source="Databricks", selectable=True,
-        text=("AP and purchase report, up to 20 rows. Amounts are PO totals. Never sum repeated POs. "
+        text=(f"AP and purchase report, up to {limit} qualifying rows. Amounts are PO totals. Never sum repeated POs. "
               "A missing derived rate means the match is ambiguous. Source currency unavailable. "
               "ERPNext matches use exact PO references. Verify supplier agreement." if rows else
               "No qualifying CF25 match found in the AP and purchase reports."),
@@ -160,6 +168,9 @@ def model_tool(state, name, args, selected):
              "review": "Reading the selected document",
              "draft_totals": "Calculating verified session draft totals"}
     progress(names.get(name, "Running " + name.replace("_", " ") + " tool"))
+    count = requested_count(state["question"])
+    limit = count or args.get("limit")
+    source = requested_source(state["question"])
     if name == "linked_records":
         ref = mapping.reference(state) or selected
         if not ref and not state.get("choices"):
@@ -168,7 +179,11 @@ def model_tool(state, name, args, selected):
     kinds = {"list_invoices": "Purchase Invoice", "list_orders": "Purchase Order",
              "list_receipts": "Purchase Receipt", "list_debit_notes": "Debit Note"}
     if name in kinds:
-        return recent(kinds[name])
+        if name == "list_orders" and source != "ERPNext" and re.search(r"\b(?:POS?|PURCHASE ORDERS?)\b", state["question"], re.I):
+            return lookup("CASES", [], False, {"limit": limit} if limit else None)
+        if name == "list_invoices" and source == "Databricks":
+            return warehouse_details("", limit=limit or 20)
+        return recent(kinds[name], limit=limit)
     if name == "draft_totals":
         totals = {}
         drafts = state["drafts"]
@@ -178,17 +193,21 @@ def model_tool(state, name, args, selected):
                               columns=["Currency", "Potential recovery"],
                               rows=[[k, f"{v:,.2f}"] for k, v in totals.items()])}
     if name == "supplier_summary":
-        return lookup("SUPPLIER", [], False, args)
+        return lookup("SUPPLIER", [], False, {**args, **({"limit": count} if count else {})})
     refs = re.findall(r"\b(?:(?:ACC-PINV|PUR-ORD|MAT-PRE)-[\w-]+|CF25[\w/-]+)",
                       state["question"].upper())
     ref = args.get("document") or (refs[0] if len(refs) == 1 else "")
     if name == "overbilling_cases":
+        if source == "ERPNext" and not ref:
+            return recent("Purchase Order", limit=limit)
         filters = {k: v for k, v in args.items() if k != "document"}
+        if count:
+            filters["limit"] = count
         return lookup("CASES", [ref] if ref else [], False, filters)
     if name == "invoice_details":
         if ref.startswith("ACC-PINV-"):
             return mapping.linked(ERPNext(), ref)
-        return warehouse_details(ref)
+        return warehouse_details(ref, limit=limit or 20)
     if len(refs) > 1 and not args.get("document"):
         return {"reply": {"text": "Please review one document at a time."}}
     if name == "investigate" and not ref and not selected:
@@ -211,6 +230,68 @@ def email_intent(q):
     return bool(re.search(r"\b(?:E-?MAILS?|MAILS?|NOTIFY)\b", q) and (
         re.search(r"\b(?:SEND|PREVIEW|COMPOSE|WRITE|NOTIFY|SHARE|ATTACH|SHOW)\b", q)
         or re.match(r"^(?:PLEASE )?(?:E-?MAIL|MAIL)\b", q)))
+
+
+COUNT_WORDS = {name: number for number, name in enumerate((
+    "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE",
+    "TEN", "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN",
+    "SEVENTEEN", "EIGHTEEN", "NINETEEN", "TWENTY"))}
+LIST_ENTITY = r"(?:POS?|PURCHASE ORDERS?|INVOICES?|RECEIPTS?|DEBIT NOTES?|SUPPLIERS?|CASES?)"
+
+
+def requested_count(question):
+    q = question.upper()
+    words = "|".join(COUNT_WORDS)
+    match = re.search(rf"\b(\d{{1,3}}|{words})\s+(?:(?:ERP\s?NEXT|DATABRICKS|TOP|OVERBILLED|OVERBILLING)\s+)*{LIST_ENTITY}\b", q)
+    if not match:
+        return None
+    value = match[1]
+    return int(value) if value.isdecimal() else COUNT_WORDS[value]
+
+
+def requested_source(question):
+    q = question.upper()
+    erp = bool(re.search(r"\b(?:ERP\s?NEXT|ERP)\b", q))
+    warehouse = bool(re.search(r"\b(?:DATABRICKS|WAREHOUSE)\b", q))
+    return "both" if erp and warehouse else "ERPNext" if erp else "Databricks" if warehouse else ""
+
+
+def list_request(question):
+    q = question.upper()
+    if not (re.search(r"\b(?:GIVE|SHOW|LIST|GET|FIND|DISPLAY|PROVIDE|NEED|WANT)\b", q)
+            and re.search(rf"\b{LIST_ENTITY}\b", q)):
+        return None
+    if (re.search(r"\b(?:FIND|INVESTIGATE)\b", q) and re.search(r"\bINVOICES?\b", q)
+            and re.search(r"OVERCHARG|OVERBILL|UNUSUAL|MISMATCH", q)):
+        return None  # Investigate the invoice, rather than list recent invoices.
+    if re.search(r"\b(?:FOR|WHERE|WITH|BETWEEN|AFTER|BEFORE)\b", q):
+        return None  # Let the model interpret filters rather than silently dropping them.
+    count = requested_count(q)
+    if count is not None and not 1 <= count <= 50:
+        return {"reply": {"text": "Choose a number from 1 to 50 records for one request."}}
+    source = requested_source(q)
+    if source == "both":
+        return {"reply": agent.clarification("Which source should I list first: Databricks or ERPNext?")}
+    if re.search(r"\b(?:POS?|PURCHASE ORDERS?|CASES?)\b", q):
+        if source == "ERPNext":
+            return recent("Purchase Order", limit=count)
+        return lookup("CASES", [], False, {"limit": count} if count else
+                      {"offset_rows": 0, "limit": 21})
+    if re.search(r"\bINVOICES?\b", q):
+        return warehouse_details("", limit=count or 20) if source == "Databricks" else recent("Purchase Invoice", limit=count)
+    if re.search(r"\bDEBIT NOTES?\b", q):
+        if source == "Databricks":
+            return {"reply": agent.clarification("Databricks has adjustment amounts, not ERPNext debit note documents. Ask for ERPNext debit notes or Databricks overbilling cases.")}
+        return recent("Debit Note", limit=count)
+    if re.search(r"\bRECEIPTS?\b", q):
+        if source == "Databricks":
+            return {"reply": agent.clarification("This Databricks tool provides GRN evidence for a PO, not a general receipt list. Give me a CF25 PO or ask for ERPNext receipts.")}
+        return recent("Purchase Receipt", limit=count)
+    if re.search(r"\bSUPPLIERS?\b", q):
+        if source == "ERPNext":
+            return {"reply": agent.clarification("I don't have an ERPNext supplier-list tool in this chat. I can show Databricks supplier recovery or review an exact ERPNext supplier on a document.")}
+        return lookup("SUPPLIER", [], False, {"limit": count or 20})
+    return None
 
 
 def supplier_email(state):
@@ -254,7 +335,7 @@ def route(state):
     if email_intent(q):
         return supplier_email(state)
     direct = {"LIST INVOICES": "Purchase Invoice", "SHOW INVOICES": "Purchase Invoice",
-              "SHOW PURCHASE ORDERS": "Purchase Order", "SHOW RECEIPTS": "Purchase Receipt",
+              "SHOW RECEIPTS": "Purchase Receipt",
               "LIST DEBIT NOTES": "Debit Note"}
     if q in direct:
         return recent(direct[q])
@@ -301,6 +382,10 @@ def route(state):
         return poc.proposal(ERPNext(), demo[1])
     if re.search(r"\b(?:CREATE|MAKE|RAISE|GENERATE|PREPARE|ISSUE|PROPOSE|DRAFT)\b", q) and re.search(r"\bDEBIT[\s-]*NOTE\b", q):
         return rules(state)
+    if not explicit and not related and not cross:
+        listed = list_request(q)
+        if listed is not None:
+            return listed
     if agent.enabled():
         return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
                              on_progress=progress)
@@ -429,14 +514,23 @@ def lookup(q, orders, debit, filters=None):
         return recent("Purchase Order")
     if orders or re.search(r"\b(POs?|ORDERS?|CASES?)\b", q, re.I):
         progress("Querying overbilling cases in Databricks")
-        cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None, "limit": 20, **(filters or {})})
-        next_page = filters["offset_rows"] // 20 + 2 if filters and "offset_rows" in filters and len(cases) > 20 else None
-        cases = cases[:20]
+        options = filters or {}
+        page = "offset_rows" in options
+        requested = options.get("limit", 20)
+        if type(requested) is not int or not 1 <= requested <= 50 + int(page):
+            return {"reply": agent.clarification("Choose 1 to 50 purchase orders for one request.")}
+        cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None,
+                                              "limit": requested, **{k: v for k, v in options.items() if k != "limit"}})
+        next_page = options["offset_rows"] // 20 + 2 if page and len(cases) > 20 else None
+        if page:
+            cases = cases[:20]
         progress("Checking ERPNext for existing debit note drafts")
         return {"selected": orders[0] if orders and cases else "",
                 "reply": dict(source="Databricks", selectable=True, poc=poc.enabled(), next_page=next_page,
                               drafts=poc.links([r["po_number"] for r in cases]),
-                              text="CF25 cases ranked by net potential recovery. Scroll across for all 13 fields."
+                              text=(f"Showing {len(cases)} CF25 overbilling case{'s' if len(cases) != 1 else ''}"
+                                    + (f" of {requested} requested" if not page and requested != 20 else "")
+                                    + ", ranked by net potential recovery. Scroll across for all 13 fields.")
                               if cases else "No matching CF25 cases.",
                               columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty", "PO value",
                                        "GRN qty", "Invoice value", "Invoice qty", "Excess", "Excess %",

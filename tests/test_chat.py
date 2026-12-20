@@ -37,6 +37,24 @@ class ChatTests(unittest.TestCase):
                       response.get_json()["steps"])
         self.assertEqual(self.client.get("/chat/progress/" + request_id).status_code, 403)
 
+    def test_explicit_erpnext_po_count_reports_visible_rows(self):
+        self.api.recent = Mock(return_value=[{
+            "name": "PUR-ORD-1", "supplier": "Demo", "status": "Completed",
+            "currency": "INR", "grand_total": 1000}])
+        reply = self.send(question="show 3 ERPNext POs")
+        self.api.recent.assert_called_once_with("Purchase Order", limit=3)
+        self.assertEqual(reply["source"], "ERPNext")
+        self.assertEqual(len(reply["rows"]), 1)
+        self.assertIn("1 of the 3 requested", reply["text"])
+
+    def test_databricks_invoice_count_reaches_query(self):
+        with patch("chat.invoice_details") as tool:
+            tool.invoke.return_value = []
+            reply = self.send(question="show 3 invoices from Databricks")
+        self.assertEqual(reply["source"], "Databricks")
+        tool.invoke.assert_called_once_with({"document": "", "limit": 3})
+
+
     @patch.dict("os.environ", GROQ_API_KEY="test")
     @patch("app.agent.groq_post")
     def test_transcription_is_separate_from_chat(self, post):

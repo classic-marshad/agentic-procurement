@@ -79,5 +79,5 @@ QUALIFY (:po_number <> '' OR :invoice <> '' OR
          (derived_invoice_rate > po_unit_value AND debit_note_already_raised_JOD = 0
           AND count(*) OVER (PARTITION BY c.po_number) = 1))
 ORDER BY c.net_potential_recovery_JOD DESC
-LIMIT 20
+LIMIT :limit
 """

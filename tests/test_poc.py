@@ -30,6 +30,17 @@ class PocTests(unittest.TestCase):
     def review(self):
         return self.send(question="Review POC draft " + self.po)
 
+    def test_requested_po_count_uses_databricks(self):
+        rows = [dict(self.row, po_number=f"CF25/PO{number}") for number in range(1, 4)]
+        self.query.return_value = rows
+        with patch("chat.poc.links", return_value={}):
+            result = self.send(question="give me 3 po")
+        self.assertEqual(result["source"], "Databricks")
+        self.assertEqual(len(result["rows"]), 3)
+        self.assertEqual(self.query.call_args.args[0]["limit"], 3)
+        self.assertEqual(result["rows"][2][0], "CF25/PO3")
+        self.model.assert_not_called()
+
     def test_list_and_approve(self):
         with patch("chat.poc.links", return_value={}):
             result = self.send(question="Show top PO cases")

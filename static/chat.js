@@ -176,7 +176,7 @@ function inline(parent,text){
   }
   if(cursor<text.length)parent.append(text.slice(cursor))
 }
-function renderAnswer(parent,text){
+function renderAnswer(parent,text,skipTables=false){
   const root=add(parent,'div','','answer')
   const lines=text.split(/\r?\n/)
   const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(s=>s.trim())
@@ -203,8 +203,9 @@ function renderAnswer(parent,text){
       copy.onclick=()=>copyText(code.join('\n'),copy,'Copy code')
       add(add(root,'pre'),'code',code.join('\n'))
     }else if(line.includes('|') && lines[i+1]?.includes('|') && cells(lines[i+1]).every(v=>/^:?-{3,}:?$/.test(v))){
-      const table=add(add(root,'div','','grid'),'table')
+      const table=skipTables?null:add(add(root,'div','','grid'),'table')
       const row=(s,tag)=>{
+        if(!table)return
         const tr=add(table,'tr')
         for(const cell of cells(s))inline(add(tr,tag),cell)
       }
@@ -334,7 +335,7 @@ function show(box,r,archived=false,trace=null){
   if(r.review?.kind==='poc_draft')renderReview(box,r.review)
   else if(r.email_result?.status==='submitted')renderEmailResult(box,r.email_result)
   else if(r.summary){
-    renderAnswer(box,r.summary)
+    renderAnswer(box,r.summary,Boolean(r.rows?.length))
     const evidence=add(box,'details','','ev')
     add(evidence,'summary','Source details')
     add(evidence,'p',r.text)
@@ -427,29 +428,17 @@ function show(box,r,archived=false,trace=null){
         }
       }
       if(r.mail_provider==='Outlook')add(preview,'small','Microsoft may ask you to sign in with the test address. Only that mailbox will receive the message.')
-      const group=add(box,'div','','acts')
-      const buttons={}
-      for(const decision of ['approve','reject']){
-        const btn=add(group,'button',decision==='approve'?'Send internal test email':'Discard email',decision==='approve'?'btn pri':'btn')
-        btn.type='button'
-        btn.onclick=()=>send({decision,email_id:r.email_id},btn.textContent)
-        buttons[decision]=btn
-      }
-      if(!archived)UI.showBar('Send the internal test email? Nothing goes to the supplier.',
-        'Send internal test email','Discard email',()=>buttons.approve.click(),()=>buttons.reject.click())
+      UI.showBar('Send the internal test email? Nothing goes to the supplier.',
+        'Send internal test email','Discard email',
+        ()=>send({decision:'approve',email_id:r.email_id},'Send internal test email'),
+        ()=>send({decision:'reject',email_id:r.email_id},'Discard email'))
     }
   }
   if(r.id && !archived){
     pendingId=r.id
-    const group=add(box,'div','','acts')
-    const buttons={}
-    for(const decision of ['approve','reject']){
-      const btn=add(group,'button',decision==='approve'?'Approve draft':'Reject',decision==='approve'?'btn pri':'btn')
-      btn.type='button'
-      btn.onclick=()=>send({decision,id:r.id},btn.textContent)
-      buttons[decision]=btn
-    }
-    UI.showBar('Approve or reject this draft?','Approve draft','Reject',()=>buttons.approve.click(),()=>buttons.reject.click())
+    UI.showBar('Approve or reject this draft?','Approve draft','Reject',
+      ()=>send({decision:'approve',id:r.id},'Approve draft'),
+      ()=>send({decision:'reject',id:r.id},'Reject'))
   }
   if(r.text || r.summary){
     const copy=add(box,'button','Copy response','copy-response')

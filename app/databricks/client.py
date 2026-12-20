@@ -106,11 +106,11 @@ def supplier_summary(supplier: str = "", limit: int = 20) -> list[dict]:
 
 
 @tool
-def invoice_details(document: str) -> list[dict]:
+def invoice_details(document: str, limit: int = 20) -> list[dict]:
     """Read AP and purchase report evidence for a CF25 PO or invoice."""
     po = document.upper().startswith("CF25")
     return query(DETAIL_SQL, {"po_number": document if po else "",
-                              "invoice": "" if po else document, "supplier": ""})
+                              "invoice": "" if po else document, "supplier": "", "limit": limit})
 
 
 def query(statement, params):
