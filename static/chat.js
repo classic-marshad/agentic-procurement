@@ -179,6 +179,34 @@ function add(parent,tag,text='',cls=''){
   parent.append(el)
   return el
 }
+const pdfDialog=document.querySelector('#pdfPreview')
+const pdfFrame=document.querySelector('#pdfFrame')
+let pdfUrl=null
+function releasePdf(){
+  if(pdfFrame)pdfFrame.removeAttribute('src')
+  if(pdfUrl){URL.revokeObjectURL(pdfUrl);pdfUrl=null}
+}
+if(pdfDialog){
+  pdfDialog.addEventListener('close',releasePdf)
+  document.querySelector('#closePdfPreview').onclick=()=>pdfDialog.close()
+}
+async function viewPdfAttachment(token,button){
+  button.disabled=true
+  try{
+    const res=await fetch('/email-attachment/'+encodeURIComponent(token)+
+      '?thread='+encodeURIComponent(thread),{headers:{'X-Local-Chat':'1'},cache:'no-store'})
+    if(!res.ok)throw Error('PDF request failed')
+    const pdf=await res.blob()
+    if(pdf.type!=='application/pdf' || !pdfDialog || !pdfFrame)throw Error('PDF viewer unavailable')
+    releasePdf()
+    pdfUrl=URL.createObjectURL(pdf)
+    pdfFrame.src=pdfUrl
+    pdfDialog.showModal()
+  }catch{
+    if(!pdfDialog?.open)releasePdf()
+    button.textContent='PDF unavailable · review the draft again'
+  }finally{button.disabled=false}
+}
 async function copyText(value,button,label){
   try{
     if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(value)
@@ -290,18 +318,32 @@ function renderReview(parent,review){
   ])add(list,'li',detail)
 }
 function renderEmailResult(parent,result){
-  const card=add(parent,'div','','card ok email-result')
+  const card=add(parent,'div','','card email-result')
   const head=add(card,'div','','ch')
-  add(head,'h3','Test email submitted')
-  add(head,'span','Internal test','chip ok')
-  add(card,'p','Your approved message was submitted for delivery to the internal test inbox. Check Inbox or Junk; delivery is not confirmed yet.')
+  add(head,'h3','Accepted by Microsoft')
+  add(head,'span','Delivery unverified','chip info')
+  add(card,'p','The email was accepted for delivery. It may take additional time to reach the internal test inbox. Check that mailbox before retrying to avoid a duplicate.')
   const details=add(card,'details')
   add(details,'summary','Message details')
   const facts=add(details,'dl','','kv')
   for(const [label,value] of [
-    ['Recipient',result.recipient],['Debit note',result.draft_ref],
+    ['Recipient',result.recipient],['Accepted',result.submitted_utc],
+    ['Subject',result.subject],['Debit note',result.draft_ref],
     ['Attachment',result.attachment]
   ])if(value){add(facts,'dt',label);add(facts,'dd',value)}
+}
+function renderDraftCreated(parent,draft){
+  const card=add(parent,'div','','card ok draft-created')
+  const head=add(card,'div','','ch')
+  add(head,'h3','Debit note draft created')
+  add(head,'span','Unposted','chip ok')
+  const facts=add(card,'dl','','kv')
+  for(const [label,value] of [
+    ['Draft',draft.reference],['Purchase order',draft.po],
+    ['Supplier',draft.supplier],['Potential recovery',draft.amount]
+  ]){add(facts,'dt',label);add(facts,'dd',value)}
+  add(card,'p','The draft is saved in ERPNext. No email has been sent.')
+  add(card,'p','Would you like me to prepare an editable email for review?')
 }
 /* run card: robot + shimmering title + progress bar + live steps */
 function working(box){
@@ -374,8 +416,9 @@ function show(box,r,archived=false,trace=null){
     const ul=add(t,'ul')
     trace.forEach(s=>add(ul,'li',s))
   }
-  if(r.review?.kind==='poc_draft')renderReview(box,r.review)
-  else if(r.email_result?.status==='submitted')renderEmailResult(box,r.email_result)
+  if(r.draft_created)renderDraftCreated(box,r.draft_created)
+  else if(r.review?.kind==='poc_draft')renderReview(box,r.review)
+  else if(r.email_result?.status==='accepted' || r.email_result?.status==='submitted')renderEmailResult(box,r.email_result)
   else if(r.summary){
     renderAnswer(box,r.summary,Boolean(r.rows?.length))
     const evidence=add(box,'details','','ev')
@@ -433,18 +476,77 @@ function show(box,r,archived=false,trace=null){
     btn.type='button'
     btn.onclick=()=>send({question:'Create a debit note for '+r.prepare},'Create a debit note for '+r.prepare)
   }
+  if(r.email_offer && r.draft_ref && !archived){
+    const prepare=add(box,'button','Prepare supplier email draft','btn pri')
+    prepare.type='button'
+    prepare.onclick=()=>send({question:'Prepare supplier email for '+r.draft_ref},
+      'Prepare supplier email for '+r.draft_ref)
+    const later=add(box,'button','Not now','btn ghost')
+    later.type='button'
+    later.onclick=()=>{
+      prepare.remove()
+      later.remove()
+      add(box,'small','Email draft skipped. You can request it later using the debit note number.')
+    }
+  }
   if(r.preview){
     const preview=add(box,'details','','preview')
     preview.open=true
     add(preview,'summary','Supplier email preview · internal test only')
     const mail=add(preview,'div','','mail')
-    for(const [label,value] of [['To',r.preview.address || 'Sending disabled'],
-                                ['Subject',r.preview.subject]]){
-      const row=add(mail,'div','','row')
-      add(row,'span',label)
-      add(row,'b',value)
+    const to=add(mail,'div','','row')
+    add(to,'span','To')
+    add(to,'b',r.preview.address || 'Sending disabled')
+    let subjectInput,bodyInput
+    if(r.email_id && !archived){
+      const subjectLabel=add(mail,'label','Subject','mail-label')
+      subjectInput=add(subjectLabel,'input','','mail-input')
+      subjectInput.type='text'
+      subjectInput.value=r.preview.subject
+      subjectInput.maxLength=180
+      const bodyLabel=add(mail,'label','Message','mail-label')
+      bodyInput=add(bodyLabel,'textarea','','mail-body')
+      bodyInput.value=r.preview.body
+      bodyInput.maxLength=3000
+      if(r.draft_ref){
+        const improve=add(preview,'button','Improve wording with AI','mini')
+        improve.type='button'
+        const undo=add(preview,'button','Undo AI change','mini')
+        undo.type='button'
+        undo.hidden=true
+        const feedback=add(preview,'small','Review any AI changes before sending.')
+        let beforeAi=''
+        undo.onclick=()=>{
+          bodyInput.value=beforeAi
+          undo.hidden=true
+          feedback.textContent='Previous wording restored. Nothing has been sent.'
+        }
+        improve.onclick=async()=>{
+          improve.disabled=true
+          feedback.textContent='Improving wording...'
+          try{
+            const current=bodyInput.value
+            const res=await fetch('/email-improve',{method:'POST',
+              headers:{'Content-Type':'application/json','X-Local-Chat':'1'},
+              body:JSON.stringify({thread,email_id:r.email_id,subject:subjectInput.value,body:bodyInput.value})})
+            const data=await res.json()
+            if(!res.ok)throw Error(data.error || 'Could not improve this email')
+            if(data.body!==current){
+              beforeAi=current
+              bodyInput.value=data.body
+              undo.hidden=false
+              feedback.textContent='AI improved the wording. Review it before sending, or undo the change.'
+            }else feedback.textContent='AI found no wording changes to suggest. You can still edit the message.'
+          }catch(error){feedback.textContent=error.message || 'Could not improve this email. Your edits are unchanged.'}
+          finally{improve.disabled=false}
+        }
+      }
+    }else{
+      const subject=add(mail,'div','','row')
+      add(subject,'span','Subject')
+      add(subject,'b',r.preview.subject)
+      add(mail,'p',r.preview.body)
     }
-    add(mail,'p',r.preview.body)
     if(r.preview.attachment)add(preview,'p','PDF attachment · '+r.preview.attachment)
     if(r.preview.address && !r.email_id){
       const compose=add(preview,'a','Open in email app ↗')
@@ -457,22 +559,13 @@ function show(box,r,archived=false,trace=null){
       if(r.preview.attachment){
         const file=add(preview,'button','View PDF attachment','mini')
         file.type='button'
-        file.onclick=async()=>{
-          try{
-            const res=await fetch('/email-attachment/'+encodeURIComponent(r.email_id)+
-              '?thread='+encodeURIComponent(thread),{headers:{'X-Local-Chat':'1'},cache:'no-store'})
-            if(!res.ok)throw Error()
-            const url=URL.createObjectURL(await res.blob())
-            const tab=window.open(url,'_blank','noopener')
-            if(!tab)window.location.href=url
-            setTimeout(()=>URL.revokeObjectURL(url),60000)
-          }catch{file.textContent='PDF unavailable · review the draft again'}
-        }
+        file.onclick=()=>viewPdfAttachment(r.email_id,file)
       }
       if(r.mail_provider==='Outlook')add(preview,'small','Microsoft may ask you to sign in with the test address. Only that mailbox will receive the message.')
       UI.showBar('Send the internal test email? Nothing goes to the supplier.',
         'Send internal test email','Discard email',
-        ()=>send({decision:'approve',email_id:r.email_id},'Send internal test email'),
+        ()=>send({decision:'approve',email_id:r.email_id,
+          subject:subjectInput.value,body:bodyInput.value},'Send internal test email'),
         ()=>send({decision:'reject',email_id:r.email_id},'Discard email'))
     }
   }

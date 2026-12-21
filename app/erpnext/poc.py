@@ -66,6 +66,8 @@ def snapshot(api, po):
             and values["overbilled_value"] > 0 and adjusted >= 0 and amount > 0
             and abs(gross - adjusted - amount) <= Decimal("0.01"),
             "ERPNext POC blocked. Check quantities, price difference and JOD adjustments.")
+    require(not api.has_active_source_po(po),
+            "ERPNext already has this PO or an invoice referencing it. Use linked record review.")
     require(not api.invoices_for_po(po), "ERPNext already has a linked invoice. Use invoice review.")
     return dict(poc=True, po=po, invoice=po, currency="JOD", amount=amount,
                 gross=gross, adjusted=adjusted, supplier=supplier,
@@ -141,6 +143,8 @@ def create(api, case, *, approved=False):
             ref = api.link(name) if name else payload["bill_no"]
             reason = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
             raise RuntimeError(f"ERPNext POC draft unconfirmed. Check {ref} before retrying. {reason}") from exc
-        return dict(source="ERPNext", link=api.link(name), draft_ref=name,
+        return dict(source="ERPNext", link=api.link(name), draft_ref=name, email_offer=True,
+                    draft_created=dict(reference=name, po=po, supplier=case["supplier"],
+                                       amount=f"JOD {case['amount']:,.2f}", status="Unposted"),
                     text=f"Verified standalone POC draft {name} for {po} · {case['supplier']}. "
                          f"JOD {case['amount']:,.2f} potential recovery. Unposted, no stock movement or email.")

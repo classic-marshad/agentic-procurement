@@ -18,6 +18,7 @@ class ContextTests(unittest.TestCase):
         db.close()
         self.enterContext(patch.dict(app.config, HISTORY_PATH=db.name))
         self.enterContext(patch.dict(os.environ, GROQ_API_KEY="test"))
+        self.enterContext(patch("chat.agent.enabled", return_value=False))
         self.client = app.test_client()
         self.client.get("/").close()
         self.model = self.enterContext(patch("app.agent.complete", side_effect=AssertionError))

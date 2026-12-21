@@ -26,10 +26,17 @@ function page(supported=true){
   const input={value:'',maxLength:500,focus(){}}, submit={}, status={textContent:'Privacy notice'}
   const mic={setAttribute(){},querySelector(){return {}}}
   const form={querySelector:s=>s==='textarea'?input:submit}
-  const elements={'#mic':mic,'#voiceStatus':status,form,input}
+  const frame={src:'',removeAttribute(name){if(name==='src')this.src=''}}
+  const dialog={open:false,addEventListener(name,callback){if(name==='close')this.onclose=callback},
+    showModal(){this.open=true},close(){this.open=false;this.onclose?.()}}
+  const closePdf={}
+  const revoked=[]
+  const elements={'#mic':mic,'#voiceStatus':status,'#pdfPreview':dialog,
+    '#pdfFrame':frame,'#closePdfPreview':closePdf,form,input}
   const context=vm.createContext({
-    window:{webkitSpeechRecognition:supported?Speech:null,addEventListener(){}},
+    window:{webkitSpeechRecognition:supported?Speech:null,addEventListener(){},location:{href:'http://127.0.0.1:8941/'}},
     document:{querySelector:s=>elements[s],querySelectorAll:()=>[],documentElement:{dataset:{}}},
+    URL:{createObjectURL(){return 'blob:pdf-preview'},revokeObjectURL(url){revoked.push(url)}},
     addEventListener(){},matchMedia(){return {matches:false}},
     setTimeout(fn,ms){timers.set(++id,{fn,at:now+ms});return id},
     clearTimeout(key){timers.delete(key)},clearInterval(){}
@@ -37,7 +44,8 @@ function page(supported=true){
   for(const file of ['voice','chat']){
     vm.runInContext(fs.readFileSync('static/'+file+'.js','utf8'),context)
   }
-  return {input,mic,status,submit,form,context,tick,get current(){return recognition},start(){mic.onclick();return recognition}}
+  return {input,mic,status,submit,form,context,tick,dialog,frame,closePdf,revoked,
+    get current(){return recognition},start(){mic.onclick();return recognition}}
 }
 
 test('appends editable speech, stops without sending and ignores late events',()=>{
@@ -91,6 +99,21 @@ test('continuous speech resets five-second silence and survives browser endpoint
   assert.equal(p.input.value,'show orders')
 })
 
+test('PDF preview closes back to the same chat without navigating away',async()=>{
+  const p=page(false)
+  p.context.fetch=async()=>({ok:true,blob:async()=>({type:'application/pdf'})})
+  vm.runInContext("thread='thread-1'",p.context)
+  const button={disabled:false,textContent:'View PDF attachment'}
+  await p.context.viewPdfAttachment('email-id',button)
+  assert.equal(p.dialog.open,true)
+  assert.equal(p.frame.src,'blob:pdf-preview')
+  assert.equal(p.context.window.location.href,'http://127.0.0.1:8941/')
+  p.closePdf.onclick()
+  assert.equal(p.dialog.open,false)
+  assert.equal(p.frame.src,'')
+  assert.deepEqual(p.revoked,['blob:pdf-preview'])
+})
+
 test('formats answers safely and shows an agent activity timeline',()=>{
   const {context}=page(false)
   const tags=[]
@@ -107,4 +130,31 @@ test('formats answers safely and shows an agent activity timeline',()=>{
   assert.ok(tags.includes('ul'))
   assert.ok(tags.includes('li'))
   assert.ok(tags.includes('i'))
+})
+
+test('shows a compact draft-created card before email preparation',()=>{
+  const {context}=page(false)
+  const tags=[],texts=[]
+  context.document.createElement=localName=>{
+    tags.push(localName)
+    return {localName,dataset:{},append(){},setAttribute(){},replaceChildren(){},
+      set textContent(value){texts.push(value)},classList:{contains(){return false}}}
+  }
+  context.renderDraftCreated({append(){}},{reference:'ACC-PINV-2026-00018',
+    po:'CF25/PO47167',supplier:'Example supplier',amount:'JOD 2,124.00'})
+  assert.ok(tags.includes('dl'))
+  assert.ok(texts.includes('Debit note draft created'))
+  assert.ok(texts.includes('Would you like me to prepare an editable email for review?'))
+})
+
+test('email receipt reports acceptance without claiming inbox delivery',()=>{
+  const {context}=page(false)
+  const texts=[]
+  context.document.createElement=localName=>({localName,dataset:{},append(){},setAttribute(){},replaceChildren(){},
+    set textContent(value){texts.push(value)},classList:{contains(){return false}}})
+  context.renderEmailResult({append(){}},{recipient:'test@example.com',
+    submitted_utc:'2026-12-21 10:00 UTC',subject:'Review',draft_ref:'DN1'})
+  assert.ok(texts.includes('Accepted by Microsoft'))
+  assert.ok(texts.includes('Delivery unverified'))
+  assert.ok(!texts.includes('Test email submitted'))
 })

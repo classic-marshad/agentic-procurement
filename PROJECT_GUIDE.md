@@ -107,7 +107,7 @@ sequenceDiagram
     Backend-->>Browser: Answer, rows, source, links, optional approval preview
 ```
 
-The browser sends a thread UUID and request UUID with each question. The backend maintains a temporary selected record, visible row IDs, recent exchanges, and any pending approval for that thread. It first handles explicit, safety-sensitive cases such as email requests, exact document IDs, direct list requests, matching between systems, and draft creation. Other questions can go to Groq when `GROQ_API_KEY` is configured.
+The browser sends a thread UUID and request UUID with each question. The backend maintains a temporary selected record, visible row IDs, recent exchanges, and any pending approval for that thread. When `GROQ_API_KEY` is configured, Groq interprets each question and chooses an approved tool or answers directly. The backend executes tool calls, verifies records, and controls all draft and email actions. Without a Groq key, keyword rules provide limited fallback behavior.
 
 The LangGraph state machine is deliberately small: `route` interprets the request; `resolve_po` runs only when a draft request names a PO that must be linked to an invoice or evaluated as a local POC; and `approval` runs only after a verified case has been prepared. `approval` pauses the graph with a preview. A later button click resumes that same temporary graph with an approve/reject decision. An unrelated new request removes the old pending decision, so it cannot accidentally approve a different case.
 
@@ -128,11 +128,13 @@ When context or evidence is insufficient, the response should say what is unknow
 | “Show corresponding data for CF25/PO…” | Cross-system lookup using an exact PO reference and supplier checks. |
 | A general question | Groq answer when configured, without an unnecessary procurement lookup. |
 
-For a simple list request the backend directly selects a source and count, so an incorrect model tool choice cannot silently turn “3 POs” into one recent demo ERPNext PO. An explicit list size is limited to 1–50. A request with additional filters can be handed to the model for interpretation; tool availability and source evidence still determine what can be returned. When the requested source is ambiguous, the assistant asks which source to use.
+With Groq configured, the model selects the source tool for every question. The server enforces an explicit list size of 1–50 and checks exact document references; the user should still verify that the displayed source matches the request. Without Groq, keyword rules provide limited fallback behavior.
 
 ## 4. Databricks data and all 13 fields
 
 The SQL in `app/databricks/queries.py` reads `dbw_lakehouse_we_uat.platinum.vw_rpt_ap` and, for invoice detail, `dbw_lakehouse_we_uat.platinum.vw_rpt_purchase_report`. The core candidate query selects `CF25%` POs with positive quantity and PO value, equal PO/GRN/invoice quantities, invoice value more than 1% over PO value, and positive recovery after recorded JOD adjustments. It supports an exact PO filter and a supplier-name substring filter. Results are ranked by net JOD potential recovery.
+
+For questions that need a different filter, grouping, calculation, or PO detail, Groq can propose a SELECT over those two views. `app/databricks/analytics.py` parses and validates it, blocks writes, other sources, and non-allowlisted functions, and caps the result at 50 rows. This read-only result is evidence for an answer; it does not establish debit-note eligibility. Draft review always uses the separate fixed candidate checks and live ERPNext verification.
 
 The table displays the same 13 business fields stored in `app/erpnext/fields.py`. The screen places net recovery near the front for scanning; the ERPNext custom fields keep the source order below.
 
@@ -354,7 +356,7 @@ The endpoints below are for the local browser application, not a public multi-us
 ### Prepare and send one internal email test
 
 1. Select the verified, unposted POC debit note and ask **“send a mail”**.
-2. Check the internal recipient, subject, message, and **View PDF attachment** result. No mail has gone out yet.
+2. Check the internal recipient, subject, and message. Use **View PDF attachment** to inspect the PDF in the chat viewer, then **Back to chat** to return to the pending decision. No mail has gone out yet.
 3. Click **Send internal test email** once. The backend rereads the draft, rebuilds the PDF, and sends through the configured provider.
 4. Check Sent Items and Inbox/Junk. A “submitted for delivery” result is not proof of inbox receipt.
 
@@ -367,7 +369,7 @@ After a row list, ask **“What is the buyer for the second one?”** or **“Sh
 ### Safeguards built into the POC
 
 - Drafts need a visible preview and explicit approval. Approval tokens expire after ten minutes and are removed after use.
-- The model's tool schema exposes reads and proposals; server code owns every ERPNext write and email send.
+- The model's tool schema exposes reads, draft review, and email preview; server code owns every ERPNext write and email send.
 - A draft approval rechecks the relevant source records and duplicate conditions. A created draft is read back before it is reported as verified.
 - Email uses another approval, an internal recipient allowlist, a checked unposted draft, and a regenerated PDF.
 - Local POC writes are restricted to local ERPNext; remote ERPNext access requires HTTPS.

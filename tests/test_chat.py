@@ -12,6 +12,16 @@ class ChatTests(unittest.TestCase):
         self.assertIn("A&amp;B &lt;Ltd&gt;", message)
         self.assertNotIn("<Ltd>", message)
 
+    def test_edited_html_uses_approved_body_and_escapes_it(self):
+        from app.notifications.email import poc_email_html
+        body = "Dear team,\n\nPlease review CF25/PO1 and DRAFT-1 for JOD 42.00. <script>alert(1)</script>\n\nInternal test only. No supplier has been contacted."
+        html = poc_email_html("CF25/PO1", "Example", "DRAFT-1", 42, body)
+        self.assertIn("Please review CF25/PO1", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("background-color:#163b63", html)
+        self.assertEqual(html.count("Internal test only. No supplier has been contacted."), 1)
+
     def setUp(self):
         self.enterContext(patch.dict("os.environ", GROQ_API_KEY="", SMTP_HOST="", SUPPLIER_MAIL_PROVIDER="smtp"))
         self.client = app.test_client()
@@ -101,6 +111,15 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(any("Groq" in step for step in steps))
         self.assertTrue(any("ERPNext" in step for step in steps))
         self.write.assert_not_called()
+
+    def test_model_routes_plain_language_list(self):
+        post = self.model("list_orders", '{"limit": 3}')
+        self.api.recent = Mock(return_value=[{"name": "PUR-ORD-1", "supplier": "Demo",
+                                              "status": "Open", "currency": "INR", "grand_total": 10}])
+        reply = self.send(question="Could you show me three ERPNext purchase orders?")
+        self.assertEqual(reply["source"], "ERPNext")
+        self.api.recent.assert_called_once_with("Purchase Order", limit=3)
+        self.assertTrue(post.called)
 
     @patch.dict("os.environ", GROQ_API_KEY="test")
     @patch("app.agent.complete")
@@ -206,8 +225,9 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(pdf.data.startswith(b"%PDF"))
             result = self.send(email_id=reply["email_id"], decision="approve",
                                address="other@example.test", thread=thread)
-            self.assertEqual(result["email_result"]["status"], "submitted")
-            self.assertIn("delivery is not confirmed", result["text"])
+            self.assertEqual(result["email_result"]["status"], "accepted")
+            self.assertIn("additional time", result["text"])
+            self.assertIn("UTC", result["email_result"]["submitted_utc"])
             self.assertNotIn("Graph", result["text"])
             self.send(email_id=reply["email_id"], decision="approve", thread=thread)
             self.assertEqual(self.client.get(path, headers={"X-Local-Chat":"1"}).status_code, 404)
@@ -220,6 +240,52 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["creationflags"],
                              getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.write.assert_not_called()
+
+    def test_edit_and_ai_improve_email_before_approved_send(self):
+        from app.erpnext.fields import LABELS, key
+        self.api.original.update(docstatus=0, is_return=1, bill_no="POC-CF25/PO1",
+            custom_dbx_po_number="CF25/PO1", custom_dbx_supplier_name="Demo Supplier",
+            custom_dbx_net_potential_recovery_jod=42, currency="JOD", grand_total=-42)
+        for field in LABELS:
+            self.api.original.setdefault(key(field), 1 if field not in ("po_number", "supplier_name", "buyer_name") else
+                                         {"po_number": "CF25/PO1", "supplier_name": "Demo Supplier",
+                                          "buyer_name": "Buyer"}[field])
+        thread = "2e508fb3-55df-4d64-8c51-697442b1f390"
+        with patch.dict("os.environ", SMTP_HOST="test", SMTP_FROM="from@example.test",
+                        INTERNAL_TEST_DOMAIN="example.test", SUPPLIER_TEST_EMAIL="me@example.test"), \
+             patch("chat.email.send") as send, patch("chat.agent.complete") as complete:
+            preview = self.send(question="Prepare supplier email for ACC-PINV-2026-00123", thread=thread)
+            self.assertEqual(preview["mail_provider"], "SMTP")
+            self.assertEqual(preview["preview"]["address"], "me@example.test")
+            self.assertIn("email_id", preview)
+            invalid = self.send(email_id=preview["email_id"], decision="approve", thread=thread,
+                                subject="Review", body="Please see attached")
+            self.assertIn("Keep the exact PO", invalid["text"])
+            self.assertEqual(invalid["email_id"], preview["email_id"])
+            self.assertEqual(invalid["preview"]["body"], "Please see attached")
+            send.assert_not_called()
+            revised = preview["preview"]["body"].replace("Please confirm whether", "Could you please confirm whether")
+            complete.return_value = {"content": revised}
+            improved = self.client.post("/email-improve", json={
+                "thread": thread, "email_id": preview["email_id"],
+                "subject": "Please review the draft", "body": preview["preview"]["body"]},
+                headers={"X-Local-Chat": "1"})
+            self.assertEqual(improved.status_code, 200)
+            self.assertEqual(improved.get_json()["body"], revised)
+            send.assert_not_called()
+            sent = self.send(email_id=preview["email_id"], decision="approve", thread=thread,
+                             subject="Please review the draft", body=revised)
+            self.assertEqual(sent["email_result"]["status"], "accepted")
+            self.assertEqual(send.call_args.args[:4],
+                             ("SUPPLIER", "me@example.test", "Please review the draft", revised))
+            html = send.call_args.kwargs["html_body"]
+            self.assertIn("Could you please confirm whether", html)
+            self.assertIn("background-color:#163b63", html)
+            self.assertIn("JOD 42.00", html)
+            self.assertTrue(send.call_args.kwargs["file"][1].startswith(b"%PDF"))
+            self.assertIn("already handled", self.send(email_id=preview["email_id"],
+                                                         decision="approve", thread=thread)["text"])
+            send.assert_called_once()
 
     def test_internal_email_approval_and_replay(self):
         with patch.dict("os.environ", SMTP_HOST="test", SMTP_FROM="from@example.test",

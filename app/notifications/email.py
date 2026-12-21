@@ -71,7 +71,7 @@ def poc_preview(doc):
     amount = Decimal(str(doc["custom_dbx_net_potential_recovery_jod"]))
     if amount <= 0 or amount != -Decimal(str(doc["grand_total"])):
         raise ValueError("ERPNext draft and potential recovery amounts differ. Email blocked.")
-    return dict(address=recipient("SUPPLIER"),
+    preview = dict(address=recipient("SUPPLIER"),
                 attachment=attachment.filename(doc),
                 subject=f"[Internal test] Draft debit note review · {po} · {doc['name']}",
                 body=(f"Dear {supplier} team,\n\n"
@@ -81,32 +81,89 @@ def poc_preview(doc):
                       "please share the relevant invoice and agreed pricing details so we can review them together.\n\n"
                       "Kind regards,\nProcurement Team\n\n"
                       "Internal test only. This message was sent to the test mailbox; no supplier has been contacted."),
-                html=poc_email_html(po, supplier, doc["name"], amount))
+                html="")
+    preview["html"] = poc_email_html(po, supplier, doc["name"], amount, preview["body"])
+    return preview
 
 
-def poc_email_html(po, supplier, draft, amount):
-    """Supplier-facing review copy with an explicit internal-test footer."""
-    po, supplier, draft = (escape(str(value), quote=True) for value in (po, supplier, draft))
-    recovery = escape(f"JOD {amount:,.2f}")
-    return f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f6fa;color:#19243b;font-family:Arial,Helvetica,sans-serif">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:28px 12px"><tr><td align="center">
-<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e3e8f0;border-radius:12px">
-<tr><td style="padding:26px 32px;border-top:5px solid #5266d9">
-<div style="font-size:12px;font-weight:700;letter-spacing:1px;color:#5266d9;text-transform:uppercase">Procurement Team</div>
-<h1 style="margin:12px 0 8px;font-size:24px;line-height:1.25;color:#19243b">Draft debit note for review</h1>
-<p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#526079">Purchase order {po}</p>
-<p style="font-size:15px;line-height:1.7">Dear {supplier} team,</p>
-<p style="font-size:15px;line-height:1.7">Our review of the purchase order indicates a potential pricing difference. We have attached an unposted draft debit note for your review.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0;background:#f5f7fc;border:1px solid #e4e9f5;border-radius:9px">
-<tr><td style="padding:13px 16px;color:#526079;font-size:13px">Purchase order</td><td style="padding:13px 16px;text-align:right;font-size:14px;font-weight:700">{po}</td></tr>
-<tr><td style="padding:0 16px 13px;color:#526079;font-size:13px">Draft debit note</td><td style="padding:0 16px 13px;text-align:right;font-size:14px;font-weight:700">{draft}</td></tr>
-<tr><td style="padding:0 16px 15px;color:#526079;font-size:13px">Proposed adjustment</td><td style="padding:0 16px 15px;text-align:right;font-size:17px;font-weight:700;color:#4155c8">{recovery}</td></tr>
-</table>
-<p style="font-size:15px;line-height:1.7">Please confirm whether you agree with the proposed adjustment. If your records differ, please share the relevant invoice and agreed pricing details so we can review them together.</p>
-<p style="margin:24px 0 4px;font-size:15px;line-height:1.7">Kind regards,<br><strong>Procurement Team</strong></p>
+def edited_message(doc, subject, body):
+    """Validate editable copy while keeping recipient and attachment server-owned."""
+    if not isinstance(subject, str) or not isinstance(body, str):
+        raise ValueError("Enter an email subject and message.")
+    subject, body = subject.strip(), body.strip().replace("\r\n", "\n")
+    body = body.translate(str.maketrans({
+        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
+        "\u00a0": " ", "\u202f": " ",
+    }))
+    if not 1 <= len(subject) <= 180 or "\n" in subject or "\r" in subject:
+        raise ValueError("Subject must be one line of at most 180 characters.")
+    if not 1 <= len(body) <= 3000 or any(ord(ch) < 32 and ch not in "\n\t" for ch in body):
+        raise ValueError("Message must be at most 3,000 characters of plain text.")
+    if doc is None:
+        return subject, body
+    po = str(doc["custom_dbx_po_number"])
+    draft = str(doc["name"])
+    amount = f"JOD {Decimal(str(doc['custom_dbx_net_potential_recovery_jod'])):,.2f}"
+    if not all(value in body for value in (po, draft, amount)):
+        raise ValueError(f"Keep the exact PO {po}, draft {draft}, and potential recovery {amount} in the message.")
+    return subject, body
+
+
+def poc_email_html(po, supplier, draft, amount, body=None):
+    """Render approved plain text in an Outlook-friendly, escaped HTML layout."""
+    if body is None:
+        body = (f"Dear {supplier} team,\n\n"
+                f"Please review the attached unposted draft debit note {draft} for purchase order {po}. "
+                f"The potential pricing difference is JOD {amount:,.2f}.\n\n"
+                "Please confirm whether you agree with the proposed adjustment.\n\n"
+                "Kind regards,\nProcurement Team\n\n"
+                "Internal test only. No supplier has been contacted.")
+    paragraphs = [part.strip() for part in body.replace("\r\n", "\n").split("\n\n") if part.strip()]
+    footer = "Internal test only. No supplier has been contacted."
+    if paragraphs and paragraphs[-1].lower().startswith("internal test only"):
+        footer = paragraphs.pop()
+    signoff = ""
+    if paragraphs and paragraphs[-1].lower().startswith(("kind regards", "best regards", "warm regards", "sincerely")):
+        signoff = paragraphs.pop()
+    content = "".join(
+        '<p style="margin:0 0 16px;color:#243247;font-family:Arial,Helvetica,sans-serif;'
+        'font-size:15px;line-height:1.65;">'
+        + escape(part, quote=True).replace("\n", "<br>") + "</p>"
+        for part in paragraphs
+    )
+    po, draft = (escape(str(value), quote=True) for value in (po, draft))
+    recovery = escape(f"JOD {amount:,.2f}", quote=True)
+    footer = escape(footer, quote=True)
+    signoff = escape(signoff, quote=True).replace("\n", "<br>")
+    signoff_block = (f'<tr><td style="padding:0 30px 24px;color:#243247;font-family:Arial,Helvetica,sans-serif;'
+                     f'font-size:15px;line-height:1.65;">{signoff}</td></tr>') if signoff else ""
+    return f"""<!doctype html><html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:0;background-color:#f3f6fb;color:#243247;font-family:Arial,Helvetica,sans-serif;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f3f6fb;">
+<tr><td align="center" style="padding:28px 12px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid #dfe6ef;">
+<tr><td style="padding:22px 30px;background-color:#163b63;color:#ffffff;font-family:Arial,Helvetica,sans-serif;">
+<div style="font-size:12px;letter-spacing:1.5px;font-weight:700;color:#b7e8e4;">PROCUREMENT TEAM</div>
+<div style="padding-top:8px;font-size:23px;line-height:1.3;font-weight:700;">Draft debit note for review</div>
 </td></tr>
-<tr><td style="padding:14px 32px;background:#eef1fb;color:#526079;font-size:12px;line-height:1.5">Internal test only. This message was sent to the test mailbox. The draft is unposted and no supplier has been contacted.</td></tr>
-</table></td></tr></table></body></html>"""
+<tr><td style="padding:26px 30px 8px;font-family:Arial,Helvetica,sans-serif;">
+<div style="margin:0 0 20px;padding:12px 15px;background-color:#eef7f6;border-left:4px solid #138a85;color:#205752;font-size:13px;line-height:1.5;">
+This is an unposted draft for review. No adjustment has been agreed or posted.
+</div>
+{content}
+</td></tr>
+<tr><td style="padding:0 30px 26px;">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f6f8fc;border:1px solid #dfe6ef;font-family:Arial,Helvetica,sans-serif;">
+<tr><td colspan="2" style="padding:13px 16px;border-bottom:1px solid #dfe6ef;color:#163b63;font-size:13px;font-weight:700;">REFERENCE DETAILS</td></tr>
+<tr><td style="padding:10px 16px;color:#56667d;font-size:13px;">Purchase order</td><td align="right" style="padding:10px 16px;color:#243247;font-size:13px;font-weight:700;">{po}</td></tr>
+<tr><td style="padding:10px 16px;color:#56667d;font-size:13px;">Draft debit note</td><td align="right" style="padding:10px 16px;color:#243247;font-size:13px;font-weight:700;">{draft}</td></tr>
+<tr><td style="padding:11px 16px;border-top:1px solid #dfe6ef;color:#56667d;font-size:13px;">Potential adjustment</td><td align="right" style="padding:11px 16px;border-top:1px solid #dfe6ef;color:#117a76;font-size:16px;font-weight:700;">{recovery}</td></tr>
+</table>
+</td></tr>
+{signoff_block}
+<tr><td style="padding:15px 30px;background-color:#eaf0f7;border-top:1px solid #dfe6ef;color:#5b6c81;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;">{footer}</td></tr>
+</table>
+</td></tr></table></body></html>"""
 
 
 def send(role, address, subject, body, *, file=None, html_body=None):

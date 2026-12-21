@@ -2,6 +2,8 @@
 import re
 import secrets
 import hashlib
+import json
+from datetime import datetime, timezone
 from contextvars import ContextVar
 from decimal import Decimal
 from threading import Lock
@@ -17,6 +19,7 @@ from waitress import serve
 from app import agent, history, mapping
 from app.notifications import email
 from app.databricks.client import get_overbilling_cases, supplier_summary, invoice_details
+from app.databricks.analytics import select_rows
 from app.erpnext.client import ERPNext
 from app.erpnext import poc
 from app.erpnext.debit_note import create_draft, investigate, compare_prices
@@ -162,7 +165,9 @@ def model_tool(state, name, args, selected):
     names = {"linked_records": "Matching records across Databricks and ERPNext",
              "supplier_summary": "Ranking suppliers in Databricks",
              "overbilling_cases": "Querying overbilling cases in Databricks",
+             "unlinked_overbilling_cases": "Comparing Databricks POs with ERPNext",
              "invoice_details": "Reading invoice evidence in Databricks",
+             "query_dataset": "Running a read-only Databricks query",
              "investigate": "Investigating the ERPNext invoice",
              "propose": "Checking debit note eligibility in ERPNext",
              "review": "Reading the selected document",
@@ -171,6 +176,36 @@ def model_tool(state, name, args, selected):
     count = requested_count(state["question"])
     limit = count or args.get("limit")
     source = requested_source(state["question"])
+    if wants_unlinked_erpnext(state["question"]) and name in (
+            "overbilling_cases", "list_orders", "query_dataset", "unlinked_overbilling_cases"):
+        return unlinked_overbilling_cases(limit or 3)
+    if name == "unlinked_overbilling_cases":
+        return unlinked_overbilling_cases(limit or 3)
+    if name == "prepare_supplier_email":
+        return supplier_email(state)
+    if name == "query_dataset":
+        try:
+            columns, rows = select_rows(args["sql"])
+        except ValueError as exc:
+            return {"reply": dict(source="Databricks", **agent.clarification(str(exc)))}
+        except Exception as exc:
+            return {"reply": dict(source="Databricks", **agent.clarification(
+                f"Databricks could not run this SELECT ({type(exc).__name__}). Rephrase the question or check the SQL warehouse connection."))}
+        po_column = bool(columns and columns[0].lower() == "po_number")
+        po_rows = [r[0] for r in rows if po_column and re.fullmatch(r"CF25[\w/-]+", r[0])]
+        return {"selected": po_rows[0] if len(po_rows) == 1 and len(rows) == 1 else "",
+                "reply": dict(source="Databricks", selectable=po_column,
+                              poc=bool(po_rows) and len(po_rows) == len(rows) and poc.enabled(),
+                              drafts=poc.links(po_rows) if po_rows and poc.enabled() else {},
+                              text=(f"Read-only query returned {len(rows)} rows (maximum 50). "
+                                    "These are source records, not verified debit note eligibility.\n"
+                                    f"SQL: {args['sql']}"),
+                              columns=columns, rows=rows)}
+    if name == "review_poc_draft":
+        ref = args.get("document") or mapping.reference(state) or selected
+        if not ref or not ref.startswith("CF25"):
+            return mapping.unknown("Which CF25 purchase order should I review for a POC draft?")
+        return poc.proposal(ERPNext(), ref)
     if name == "linked_records":
         ref = mapping.reference(state) or selected
         if not ref and not state.get("choices"):
@@ -200,9 +235,13 @@ def model_tool(state, name, args, selected):
     if name == "overbilling_cases":
         if source == "ERPNext" and not ref:
             return recent("Purchase Order", limit=limit)
-        filters = {k: v for k, v in args.items() if k != "document"}
+        filters = {k: v for k, v in args.items() if k not in ("document", "page")}
+        if args.get("page"):
+            page_size = count or args.get("limit") or 20
+            filters["offset_rows"] = (args["page"] - 1) * page_size
+            filters["limit"] = page_size + 1
         if count:
-            filters["limit"] = count
+            filters["limit"] = count + int(bool(args.get("page")))
         return lookup("CASES", [ref] if ref else [], False, filters)
     if name == "invoice_details":
         if ref.startswith("ACC-PINV-"):
@@ -254,6 +293,79 @@ def requested_source(question):
     erp = bool(re.search(r"\b(?:ERP\s?NEXT|ERP)\b", q))
     warehouse = bool(re.search(r"\b(?:DATABRICKS|WAREHOUSE)\b", q))
     return "both" if erp and warehouse else "ERPNext" if erp else "Databricks" if warehouse else ""
+
+
+def wants_unlinked_erpnext(question):
+    if not re.search(r"\b(?:POs?|PURCHASE ORDERS?|CASES?)\b", question, re.I):
+        return False
+    absent_from_erp = re.search(r"\b(?:NOT\s+(?:IN|ON)|ABSENT\s+FROM|MISSING\s+FROM|WITHOUT\s+(?:A\s+)?(?:MATCH\s+IN)?)\s+ERP\s?NEXT\b", question, re.I)
+    if absent_from_erp:
+        return True
+    if (re.search(r"\bERP\s?NEXT\s+(?:POs?|PURCHASE ORDERS?)\b|\b(?:POs?|PURCHASE ORDERS?)\s+IN\s+ERP\s?NEXT\b", question, re.I)
+            and not re.search(r"\bDATABRICKS\b", question, re.I)):
+        return False
+    missing_debit = (re.search(r"\b(?:NO|WITHOUT|MISSING|NOT\s+HAVING)\s+(?:A\s+|AN\s+)?(?:EXISTING\s+)?(?:DRAFT\s+)?(?:DEBIT\s+NOTES?|POC)(?:\s+DRAFTS?)?\b", question, re.I)
+                     or re.search(r"\b(?:DEBIT\s+NOTES?|POC)(?:\s+DRAFTS?)?\s+(?:NOT\s+|NEVER\s+)?(?:CREATED|RAISED|ISSUED|MADE)\b", question, re.I)
+                     or re.search(r"\b(?:NOT\s+|NEVER\s+)(?:CREATED|RAISED|ISSUED|MADE)\s+(?:A\s+)?(?:DEBIT\s+NOTES?|POC)(?:\s+DRAFTS?)?\b", question, re.I))
+    return bool(missing_debit and re.search(r"\b(?:WANT|SHOW|LIST|FIND|GET|GIVE|WHICH|ANY|NEED|DISPLAY)\b", question, re.I))
+
+
+def _active_erpnext_reference(api, po):
+    """Exact, non-cancelled references. Errors propagate so absence is never guessed."""
+    checks = (
+        ("Purchase Order", [["name", "=", po], ["docstatus", "!=", 2]]),
+        ("Purchase Invoice", [["bill_no", "=", "POC-" + po], ["docstatus", "!=", 2]]),
+        ("Purchase Invoice", [["custom_dbx_po_number", "=", po], ["docstatus", "!=", 2]]),
+        ("Purchase Invoice", [["Purchase Invoice Item", "purchase_order", "=", po],
+                              ["docstatus", "!=", 2]]),
+    )
+    for kind, filters in checks:
+        rows = api.request(kind, params={"filters": json.dumps(filters),
+                                         "fields": '["name"]', "limit_page_length": 1})
+        if rows:
+            return True
+    return False
+
+
+def unlinked_overbilling_cases(limit=3):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        return {"reply": agent.clarification("Choose 1 to 50 purchase orders for one request.")}
+    progress("Comparing exact Databricks PO numbers with active ERPNext records")
+    api = ERPNext()
+    found, scanned, checked, seen = [], 0, 0, set()
+    try:
+        while len(found) < limit and scanned < 150:
+            batch = get_overbilling_cases.invoke({"limit": min(25, 150 - scanned),
+                                                   "offset_rows": scanned})
+            if not batch:
+                break
+            scanned += len(batch)
+            for row in batch:
+                po = row.get("po_number", "")
+                if not re.fullmatch(r"CF25[\w/-]{1,90}", po) or po in seen:
+                    continue
+                seen.add(po)
+                checked += 1
+                if not _active_erpnext_reference(api, po):
+                    found.append(row)
+                    if len(found) == limit:
+                        break
+            if len(batch) < 25:
+                break
+    except Exception as exc:
+        return {"reply": dict(source="Databricks + ERPNext",
+                              text=f"Could not verify ERPNext references ({type(exc).__name__}). No unlinked POs are claimed; retry when both systems are available.")}
+    return {"reply": dict(source="Databricks + ERPNext", selectable=True,
+                          poc=bool(found) and poc.enabled(), drafts={},
+                          text=(f"Showing {len(found)} of {limit} requested qualifying Databricks CF25 POs "
+                                f"with no exact active ERPNext PO, linked invoice or POC draft "
+                                f"among {checked} candidates checked. Review each PO before creating "
+                                "a draft; email needs separate approval. No draft or email was created."),
+                          columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty",
+                                   "PO value", "GRN qty", "Invoice value", "Invoice qty", "Excess",
+                                   "Excess %", "Overbilled JOD", "Already raised JOD"],
+                          rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
+                                 *[str(r[k]) for k in poc.FIELDS[1:-1]]] for r in found])}
 
 
 def list_request(question):
@@ -325,12 +437,23 @@ def supplier_email(state):
         return {"selected": ref, "reply": dict(source="ERPNext", link=api.link(ref),
             text="This record is not a verified unposted POC debit note. I cannot prepare a supplier test email for it.")}
     return {"selected": ref, "reply": dict(source="ERPNext", link=api.link(ref),
-        text="Review the recipient, message, and PDF below. Click Send internal test email to approve delivery. Nothing has been sent yet.",
+        text="Review and edit the email below. You can ask AI to improve the wording, then approve sending to the internal test mailbox. Nothing has been sent yet.",
         preview=preview, draft_ref=ref)}
 
 
 def route(state):
     progress("Choosing the next procurement step")
+    if re.fullmatch(r"Prepare supplier email for ACC-PINV-[\w-]+", state["question"], re.I):
+        return supplier_email(state)
+    poc_review = re.fullmatch(r"Review POC draft(?: for)? (CF25[\w/-]{1,90})", state["question"], re.I)
+    if poc_review:
+        progress("Checking the selected POC draft in Databricks and ERPNext")
+        return poc.proposal(ERPNext(), poc_review[1].upper())
+    if wants_unlinked_erpnext(state["question"]):
+        return unlinked_overbilling_cases(requested_count(state["question"]) or 10)
+    if agent.enabled():
+        return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
+                             on_progress=progress)
     q = state["question"].upper()
     if email_intent(q):
         return supplier_email(state)
@@ -386,9 +509,6 @@ def route(state):
         listed = list_request(q)
         if listed is not None:
             return listed
-    if agent.enabled():
-        return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
-                             on_progress=progress)
     result = rules(state)
     if result.get("reply", {}).get("text", "").startswith("Try "):
         result["reply"] = agent.clarification("General answers need a configured Groq key. I can still look up invoices and overbilling cases.")
@@ -673,6 +793,49 @@ def email_attachment(token):
                              "Cache-Control": "no-store"})
 
 
+@app.post("/email-improve")
+def improve_email():
+    if not request.is_json or request.headers.get("X-Local-Chat") != "1":
+        abort(403)
+    archive_owner()
+    body = request.get_json()
+    if not isinstance(body, dict) or not isinstance(body.get("thread"), str) or not re.fullmatch(
+            r"[0-9a-f-]{36}", body["thread"]):
+        abort(400)
+    sid = (session["sid"], body["thread"])
+    with lock:
+        memory = conversations.get(sid, {})
+        if not body.get("email_id") or memory.get("email_id") != body["email_id"] or memory.get("until", 0) <= monotonic():
+            return {"error": "Email review expired. Prepare the email again."}, 409
+        draft_ref, preview = memory["email_draft"], memory["preview"]
+    try:
+        if not draft_ref:
+            return {"error": "AI improvement is available for a verified POC debit note draft."}, 400
+        doc = ERPNext().invoice(draft_ref)
+        if email.poc_preview(doc) != preview:
+            return {"error": "Draft details changed. Prepare the email again."}, 409
+        _, current = email.edited_message(doc, body.get("subject"), body.get("body"))
+        amount = f"JOD {Decimal(str(doc['custom_dbx_net_potential_recovery_jod'])):,.2f}"
+        response = agent.complete([
+            {"role": "system", "content": (
+                "Improve the professional tone and clarity of this supplier review email. Return only the revised plain-text body. "
+                f"Keep these exact strings: {doc['custom_dbx_po_number']}, {doc['name']}, {amount}. "
+                "Use ordinary ASCII hyphens in IDs and ordinary spaces in the amount. "
+                "Preserve the factual claims, unposted status, and internal test notice. "
+                "Use short paragraphs and a courteous, neutral request for confirmation. "
+                "Do not add new facts, commitments, approvals, or recipients. Do not imply the adjustment is agreed or posted. "
+                "Do not include a subject line or Markdown.")},
+            {"role": "user", "content": current},
+        ])
+        improved = response.get("content")
+        _, improved = email.edited_message(doc, body["subject"], improved)
+        return {"body": improved}
+    except (agent.ModelError, ValueError) as exc:
+        return {"error": str(exc)}, 400
+    except Exception:
+        return {"error": "Could not improve this email now. Your edits are unchanged."}, 502
+
+
 @app.route("/history/<thread>", methods=["GET", "DELETE"])
 def history_thread(thread):
     owner = archive_owner()
@@ -736,31 +899,61 @@ def chat():
             memory = conversations.get(sid, {})
             if not body["email_id"] or memory.get("email_id") != body["email_id"] or memory["until"] <= monotonic():
                 return {"text": "Email approval expired or already handled."}
-            memory.pop("email_id")
-            preview = memory.pop("preview")
-            draft_ref = memory.pop("email_draft", None)
+            preview = memory["preview"]
+            draft_ref = memory.get("email_draft")
         if body["decision"] == "reject":
+            with lock:
+                memory.pop("email_id", None)
+                memory.pop("preview", None)
+                memory.pop("email_draft", None)
             return {"text": "Email discarded. The draft is unchanged."}
+        token_consumed = False
         try:
             progress("Verifying the approved email against the ERPNext draft", progress_key)
             doc = ERPNext().invoice(draft_ref) if draft_ref else None
             if doc and email.poc_preview(doc) != preview:
                 return {"text": "Draft details changed. Review the email again. Nothing was sent."}
+            subject, message = email.edited_message(
+                doc, body.get("subject", preview["subject"]), body.get("body", preview["body"]))
+            with lock:
+                if memory.get("email_id") != body["email_id"] or memory.get("until", 0) <= monotonic():
+                    return {"text": "Email approval expired or already handled."}
+                memory.pop("email_id", None)
+                memory.pop("preview", None)
+                memory.pop("email_draft", None)
+                token_consumed = True
             file = None
             if doc:
                 progress("Generating the debit note PDF attachment", progress_key)
                 from app.notifications import attachment
                 file = (attachment.filename(doc), attachment.render(doc))
             progress("Sending the approved email through the configured provider", progress_key)
-            email.send("SUPPLIER", preview["address"], preview["subject"], preview["body"],
-                       file=file, html_body=preview.get("html"))
-            return {"source": "Email", "text": "Your internal test email was submitted for delivery. "
-                    "Check Inbox or Junk; delivery is not confirmed yet.",
-                    "email_result": {"status": "submitted", "recipient": preview["address"],
-                                     "draft_ref": draft_ref, "attachment": file[0] if file else ""}}
+            html_body = (email.poc_email_html(
+                doc["custom_dbx_po_number"], doc["custom_dbx_supplier_name"], doc["name"],
+                Decimal(str(doc["custom_dbx_net_potential_recovery_jod"])), message)
+                if doc else preview.get("html") if message == preview["body"] and subject == preview["subject"] else None)
+            email.send("SUPPLIER", preview["address"], subject, message,
+                       file=file, html_body=html_body)
+            submitted_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            return {"source": "Email", "text": "Microsoft accepted the internal test email request. "
+                    "Inbox delivery can take additional time; check the configured mailbox before retrying.",
+                    "email_result": {"status": "accepted", "recipient": preview["address"],
+                                     "subject": subject, "draft_ref": draft_ref,
+                                     "attachment": file[0] if file else "",
+                                     "submitted_utc": submitted_utc}}
         except email.OutlookError as exc:
             return {"text": str(exc)}
         except ValueError as exc:
+            if not token_consumed:
+                editable = dict(preview)
+                if isinstance(body.get("subject"), str):
+                    editable["subject"] = body["subject"][:180]
+                if isinstance(body.get("body"), str):
+                    editable["body"] = body["body"][:3000]
+                return {"source": "Email", "text": f"Email not sent. {exc}",
+                        "preview": editable, "email_id": body["email_id"],
+                        "draft_ref": draft_ref,
+                        "mail_provider": "Outlook" if email.outlook_ready() else "SMTP"}
             return {"text": f"Email not sent. {exc} Review the draft before trying again."}
         except Exception:
             return {"text": "Email delivery unconfirmed. Check the test mailbox. The draft is unchanged."}
@@ -807,14 +1000,8 @@ def chat():
         result = graph.invoke(data, {"configurable": {"thread_id": token}})
         if not result.get("__interrupt__"):
             reply = result["reply"]
-            if reply.get("draft_ref") and "preview" not in reply:
-                try:
-                    doc = ERPNext().invoice(reply["draft_ref"])
-                    from app.notifications import attachment
-                    attachment.render(doc)
-                    reply["preview"] = email.poc_preview(doc)
-                except Exception:
-                    reply["warning"] = "Supplier email preview unavailable. Check the existing draft before retrying."
+            if reply.get("email_offer"):
+                reply["text"] += " Would you like me to prepare an editable email draft for the supplier review?"
         with lock:
             if result.get("__interrupt__"):
                 pending[sid] = graph, token, monotonic() + 600

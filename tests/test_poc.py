@@ -9,11 +9,13 @@ from app.erpnext.client import ERPNext
 class PocTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", ERPNEXT_LOCAL_POC="1", GROQ_API_KEY="test"))
+        self.enterContext(patch("chat.agent.enabled", return_value=False))
         self.model = self.enterContext(patch("chat.agent.complete", side_effect=AssertionError))
         self.client = app.test_client()
         self.client.get("/").close()
         self.api = Mock(base="http://localhost:8080")
         self.api.invoices_for_po.return_value = []
+        self.api.has_active_source_po.return_value = False
         self.api.supplier_id.return_value = "SUP-001"
         self.api.link.return_value = "http://localhost:8080/app/purchase-invoice/DN1"
         self.enterContext(patch("chat.ERPNext", return_value=self.api))
@@ -41,6 +43,13 @@ class PocTests(unittest.TestCase):
         self.assertEqual(result["rows"][2][0], "CF25/PO3")
         self.model.assert_not_called()
 
+    def test_draft_review_blocks_an_existing_exact_erpnext_po(self):
+        self.api.has_active_source_po.return_value = True
+        result = self.review()
+        self.assertNotIn("id", result)
+        self.assertIn("already has this PO", result["text"])
+        self.api.request.assert_not_called()
+
     def test_list_and_approve(self):
         with patch("chat.poc.links", return_value={}):
             result = self.send(question="Show top PO cases")
@@ -57,6 +66,9 @@ class PocTests(unittest.TestCase):
             is_return=1, update_stock=0, docstatus=0)
         reply = self.send(id=result["id"], decision="approve")
         self.assertIn("Verified", reply["text"])
+        self.assertTrue(reply["email_offer"])
+        self.assertNotIn("preview", reply)
+        self.assertIn("prepare an editable email draft", reply["text"])
         payload = self.api.request.call_args.kwargs["json"]
         self.assertEqual(payload["supplier"], "SUP-001")
         self.assertEqual(payload["credit_to"], poc.PAYABLE)
@@ -75,6 +87,13 @@ class PocTests(unittest.TestCase):
         self.assertIn(self.po, result["text"])
         self.model.assert_not_called()
         self.api.create_supplier.assert_not_called()
+
+    def test_poc_review_button_works_with_groq_enabled_without_model_tool_call(self):
+        with patch("chat.agent.enabled", return_value=True):
+            result = self.review()
+        self.assertIn("id", result)
+        self.assertEqual(result["review"]["po"], self.po)
+        self.model.assert_not_called()
 
     def test_new_supplier_only_after_approval(self):
         self.api.supplier_id.return_value = None

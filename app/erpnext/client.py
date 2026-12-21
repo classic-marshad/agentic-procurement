@@ -69,6 +69,17 @@ class ERPNext:
             raise ValueError("Too many linked rows. Review a specific ERPNext invoice ID.")
         return list(dict.fromkeys(row["name"] for row in rows))
 
+    def has_active_source_po(self, po):
+        """Find an exact active PO or invoice carrying the warehouse PO ID."""
+        for kind, filters in (
+            ("Purchase Order", [["name", "=", po], ["docstatus", "!=", 2]]),
+            ("Purchase Invoice", [["custom_dbx_po_number", "=", po], ["docstatus", "!=", 2]]),
+        ):
+            if self.request(kind, params={"filters": json.dumps(filters),
+                                           "fields": '["name"]', "limit_page_length": 1}):
+                return True
+        return False
+
     def recent(self, kind, limit=20):
         if kind not in ("Purchase Invoice", "Debit Note", "Purchase Order", "Purchase Receipt"):
             raise ValueError("Unsupported document type")

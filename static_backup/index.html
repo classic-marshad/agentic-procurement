@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>Procurement AI</title>
+  <link rel="stylesheet" href="/static/chat.css?v=workspace5">
+</head>
+<body>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Conversation navigation">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none"><path d="m20 5 14 8-14 8L6 13 20 5Zm-14 15 14 8 14-8M6 27l14 8 14-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span>Procurement <strong>AI</strong></span>
+        </div>
+        <button id="sidebarClose" class="icon-button" type="button" aria-label="Hide conversations" title="Hide conversations">×</button>
+      </div>
+
+      <button id="reset" class="new-chat" type="button" data-question="New chat">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>New chat</span>
+      </button>
+
+      <label class="search-box" for="chatSearch">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <input id="chatSearch" type="search" placeholder="Search chats" autocomplete="off" aria-label="Search saved chats">
+      </label>
+
+      <div class="sidebar-label">Conversations</div>
+      <div id="conversationList" class="conversation-list" aria-live="polite"></div>
+
+      <div class="sidebar-bottom">
+        <button id="usage" class="utility-button" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V12m5 7V7m5 12v-9m5 9V5"/></svg>
+          <span>Groq usage</span>
+          <span class="utility-arrow" aria-hidden="true">↗</span>
+        </button>
+        <div class="workspace-state"><span class="status-dot" aria-hidden="true"></span><span id="modeLabel">Checking connection…</span></div>
+      </div>
+    </aside>
+
+    <button id="sidebarScrim" class="sidebar-scrim" type="button" aria-label="Close conversations"></button>
+
+    <div class="chat-pane">
+      <header class="topbar">
+        <button id="menu" class="icon-button" type="button" aria-label="Hide conversations" aria-expanded="true" aria-controls="sidebar" title="Hide conversations">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="topbar-title"><span class="eyebrow">Procurement workspace</span><h1 id="chatTitle">New chat</h1></div>
+        <span class="topbar-note">Your local workspace</span>
+      </header>
+
+      <main id="chatScroll">
+        <div class="conversation-width">
+          <div id="welcome">
+            <div class="welcome-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 3 28 10v12L16 29 4 22V10L16 3Z"/><path d="m11 17 3 3 7-8"/></svg></div>
+            <p class="eyebrow">A clear place to work</p>
+            <h2>What can I help you work through?</h2>
+            <p class="welcome-copy">Explore live procurement records, review a debit note, or ask a question.</p>
+            <nav class="prompts" aria-label="Suggested prompts">
+              <button type="button" data-question="Show top PO cases"><span class="prompt-icon teal">↗</span><span><strong>Overbilling cases</strong><small>See POs ranked by potential recovery</small></span><span class="prompt-arrow" aria-hidden="true">↗</span></button>
+              <button type="button" data-question="Investigate an overcharged ERPNext invoice"><span class="prompt-icon blue">⌕</span><span><strong>Investigate an invoice</strong><small>Check prices, receipts, and adjustments</small></span><span class="prompt-arrow" aria-hidden="true">↗</span></button>
+              <button type="button" data-question="Show debit notes"><span class="prompt-icon amber">▤</span><span><strong>Debit notes</strong><small>Review ERPNext drafts and email previews</small></span><span class="prompt-arrow" aria-hidden="true">↗</span></button>
+            </nav>
+            <div class="quick-prompts"><button type="button" data-question="List invoices">List invoices</button><button type="button" data-question="Find single-invoice Databricks matches">Find Databricks matches</button></div>
+          </div>
+          <section id="messages" aria-label="Conversation" aria-live="polite"></section>
+        </div>
+        <button id="jumpLatest" class="jump-latest" type="button" hidden>↓ Latest messages</button>
+      </main>
+
+      <footer>
+        <div class="composer-width">
+          <form id="composer">
+            <textarea rows="1" aria-label="Message" required maxlength="1200" placeholder="Message Procurement AI…" autocomplete="off"></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-tools">
+                <button id="mic" class="mic-button" type="button" aria-label="Start dictation" aria-pressed="false" aria-describedby="voiceStatus" title="Speak">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg><span>Speak</span>
+                </button>
+                <span id="voiceStatus" role="status">Auto-stops after 5s silence</span>
+              </div>
+              <button class="primary send-button" type="submit" aria-label="Send message" title="Send message" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+              </button>
+            </div>
+          </form>
+          <p class="composer-hint">Enter to send <span aria-hidden="true">·</span> Shift + Enter for a new line <span aria-hidden="true">·</span> Draft and email actions require approval</p>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <dialog id="panel" aria-labelledby="panelTitle"><div class="dialog-head"><h2 id="panelTitle"></h2><button id="closePanel" class="icon-button" type="button" aria-label="Close dialog" title="Close dialog">×</button></div><div id="panelBody"></div></dialog>
+  <script src="/static/voice.js?v=4"></script>
+  <script src="/static/chat.js?v=workspace8"></script>
+  <script src="/static/history.js?v=workspace6"></script>
+</body>
+</html>
