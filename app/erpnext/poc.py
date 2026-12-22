@@ -1,16 +1,18 @@
-"""Standalone, unposted debit notes for the local Classic Technologies demo."""
+"""Standalone, unposted debit notes for the local ERPNext demo."""
 import json
 import os
 import re
 from decimal import Decimal
 from urllib.parse import urlsplit
+from dotenv import load_dotenv
 
 from app.databricks.client import get_overbilling_cases
 from app.erpnext.debit_note import _draft_lock, require
 from app.erpnext import fields
 
 FIELDS = tuple(fields.LABELS)
-COMPANY = "Classic Technologies"
+load_dotenv()
+COMPANY = os.getenv("ERPNEXT_POC_COMPANY") or "Classic ABC"
 PAYABLE = "POC Creditors JOD - CTeBS"
 ITEM = "M1001"
 RATE = 130
@@ -62,10 +64,11 @@ def snapshot(api, po):
     adjusted = values["debit_note_already_raised_JOD"]
     require(all(v.is_finite() for v in values.values())
             and values["po_total_qty"] == values["invoice_quantity"] == values["grn_qty"] > 0
-            and values["invoice_value"] > values["po_total_value"] > 0
-            and values["overbilled_value"] > 0 and adjusted >= 0 and amount > 0
+            and values["po_total_value"] > 0
+            and Decimal(str(row["po_total_value_JOD"])) > 0
+            and gross > 0 and adjusted >= 0 and amount > 0
             and abs(gross - adjusted - amount) <= Decimal("0.01"),
-            "ERPNext POC blocked. Check quantities, price difference and JOD adjustments.")
+            "ERPNext POC blocked. Check quantities, JOD overbilling and debit note adjustments.")
     require(not api.has_active_source_po(po),
             "ERPNext already has this PO or an invoice referencing it. Use linked record review.")
     require(not api.invoices_for_po(po), "ERPNext already has a linked invoice. Use invoice review.")
@@ -80,6 +83,7 @@ def proposal(api, po):
     if ref:
         return {"reply": dict(source="ERPNext", text=f"{po} already has record {ref}. Duplicate blocked.",
                               link=api.link(ref))}
+    api.poc_setup(COMPANY, PAYABLE, ITEM)
     case["supplier_id"] = api.supplier_id(case["supplier"])
     return {"case": case}
 
@@ -114,17 +118,18 @@ def create(api, case, *, approved=False):
         fresh["supplier_id"] = api.supplier_id(fresh["supplier"])
         require(fresh == case, "Databricks case or ERPNext supplier changed. Review again.")
         require(not existing(api, po), "ERPNext POC draft already exists. Duplicate blocked.")
+        api.poc_setup(COMPANY, PAYABLE, ITEM)
         supplier_id = case["supplier_id"] or api.create_supplier(case["supplier"])
         payload = dict(doctype="Purchase Invoice", company=COMPANY, supplier=supplier_id,
                        bill_no="POC-" + po, docstatus=0, is_return=1, update_stock=0,
                        currency="JOD", credit_to=PAYABLE, party_account_currency="JOD",
                        conversion_rate=RATE, taxes_and_charges="", taxes=[],
-                       remarks=f"DEMO ONLY - DO NOT SUBMIT. Price correction for {po}. "
+                       remarks=f"DEMO ONLY - DO NOT SUBMIT. AP overbilling adjustment for {po}. "
                                f"Source supplier {case['supplier']}. Illustrative conversion {RATE} INR/JOD.",
                        **fields.values(case["evidence"]),
-                       items=[dict(item_code=ITEM, item_name=f"Price correction for {po}",
+                       items=[dict(item_code=ITEM, item_name=f"AP overbilling adjustment for {po}",
                                    qty=-1, rate=str(case["amount"]),
-                                   description=f"POC price correction for {po} - no goods returned")])
+                                   description=f"POC AP overbilling adjustment for {po} - no goods returned")])
         name = None
         try:
             name = api.request("Purchase Invoice", json=payload)["name"]

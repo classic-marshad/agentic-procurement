@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f3f5fb">
-  <title>Procurement AI</title>
-  <link rel="stylesheet" href="/static/chat.css?v=minor8">
+  <title>Agentic AI</title>
+  <link rel="stylesheet" href="/static/chat.css?v=business1">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -27,7 +27,7 @@
     <aside id="sidebar" class="sidebar" aria-label="Conversations">
       <div class="brand">
         <span class="rw avatar" data-robot data-state="idle" aria-hidden="true"></span>
-        <div class="brand-name"><b>Procurement <span class="grad">AI</span></b><small>Agent · Procurement assistant</small></div>
+        <div class="brand-name"><small>AI Agent</small></div>
         <button id="sidebarClose" class="icon-button sidebar-close" type="button" aria-label="Hide conversations" title="Hide conversations">×</button>
       </div>
       <button class="new-chat" id="reset" type="button" data-question="New chat">
@@ -39,8 +39,8 @@
       </label>
       <div id="conversationList" class="conversation-list" aria-live="polite"></div>
       <div class="sfoot">
-        <button id="usage" class="usage-button" type="button" title="Groq usage and account limits">Groq usage</button>
-        <span class="grow">Local workspace</span>
+        <button id="usage" class="usage-button" type="button" hidden aria-hidden="true" tabindex="-1">Service usage</button>
+        <span class="grow">          </span>
         <button class="icon-button" id="theme" type="button" title="Toggle theme" aria-label="Toggle theme">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         </button>
@@ -52,24 +52,35 @@
         <button class="icon-button" id="menu" type="button" aria-label="Hide conversations" aria-controls="sidebar" aria-expanded="true" title="Toggle conversations">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
         </button>
-        <div class="chat-heading"><small>Procurement workspace</small><h1 id="chatTitle">New conversation</h1></div>
+        <div class="chat-heading"><h1 id="chatTitle">New conversation</h1></div>
         <div class="sp"></div>
-        <span class="pill"><i class="status-dot" aria-hidden="true"></i><span id="modeLabel">Checking connection…</span></span>
-        <button class="icon-button" id="ptoggle" type="button" aria-label="Toggle agent panel" title="Agent panel">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
-        </button>
+
       </header>
 
       <div class="feed" id="feed">
         <div class="col">
           <div class="hero" id="welcome">
             <span class="rw" data-robot data-state="idle" id="heroBot" aria-hidden="true"></span>
-            <h2>Hi, I'm <span class="grad">Proc Agent</span>.</h2>
-            <p>Explore live procurement records, review potential recoveries, and prepare debit notes. Draft creation and email delivery require your approval.</p>
-            <nav class="cards" aria-label="Suggested requests">
-              <button class="pc" type="button" data-question="Show top PO cases"><span class="ic" aria-hidden="true">📦</span><b>Top PO cases</b><small>Biggest recovery opportunities</small></button>
-              <button class="pc" type="button" data-question="Show debit notes"><span class="ic" aria-hidden="true">🧾</span><b>Debit notes</b><small>Open and unposted notes</small></button>
-              <button class="pc" type="button" data-question="List invoices"><span class="ic" aria-hidden="true">📑</span><b>Invoices</b><small>Latest supplier invoices</small></button>
+            <h2>Hi, I'm <span class="grad">AI Agent</span>.</h2>
+            <p>Explore live overbilled records, review potential recoveries, and prepare debit notes. Draft creation and email delivery require your approval.</p>
+            <nav class="cards" aria-label="Suggested procurement actions">
+              <button class="pc" type="button" data-question="Show top PO cases">
+                <span class="ic" aria-hidden="true">📦</span>
+                <b>Overbilling Analysis</b>
+                <small>Identify POs with the highest recovery potential</small>
+              </button>
+
+              <button class="pc" type="button" data-question="Show debit notes">
+                <span class="ic" aria-hidden="true">🧾</span>
+                <b>Debit Note Management</b>
+                <small>Review draft, pending and unposted debit notes</small>
+              </button>
+
+              <button class="pc" type="button" data-question="List invoices">
+                <span class="ic" aria-hidden="true">📑</span>
+                <b>Supplier Invoices</b>
+                <small>Explore recent invoices and supplier billing records</small>
+              </button>
             </nav>
           </div>
           <section class="msgs" id="messages" aria-label="Conversation" aria-live="polite"></section>
@@ -85,34 +96,20 @@
             <button class="btn pri" id="abarYes" type="button">Approve</button>
           </div>
           <form class="composer" id="form">
-            <textarea id="input" rows="1" maxlength="1200" required aria-label="Message" placeholder="Message Procurement AI…" autocomplete="off"></textarea>
+            <textarea id="input" rows="1" maxlength="1200" required aria-label="Message" placeholder="Ask the AI assistant…" autocomplete="off"></textarea>
             <button type="button" class="mic-button" id="mic" aria-label="Start dictation" aria-pressed="false" aria-describedby="voiceStatus" title="Speak">
               <svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
               <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="micT">Speak</span>
             </button>
             <button class="send-button primary" id="send" type="submit" aria-label="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
           </form>
-          <p class="voice-status" id="voiceStatus" role="status">Auto-stops after 5 seconds of silence.</p>
+          <p class="voice-status" id="voiceStatus" role="status">Auto-stops after 3 seconds of silence.</p>
           <p class="hint">Enter to send · Shift + Enter for a new line · Drafts and emails need your approval</p>
         </div>
       </div>
     </main>
 
-    <aside class="panel" aria-label="Agent status">
-      <div class="pin">
-        <div class="stage"><span class="rw" data-robot data-state="idle" id="bigBot" aria-hidden="true"></span></div>
-        <div class="stl" id="stl">Ready</div>
-        <div class="sts" id="sts">Waiting for your request</div>
-        <div class="ph">Live activity</div>
-        <ul class="tl" id="tl"><li class="empty">No activity yet</li></ul>
-        <div class="ph">Connections</div>
-        <div class="conn neutral"><i aria-hidden="true"></i>ERPNext<small>checked on request</small></div>
-        <div class="conn"><i aria-hidden="true"></i>Language model<small id="modelStatus">checking…</small></div>
-        <div class="conn neutral"><i aria-hidden="true"></i>Email (test mode)<small>internal only</small></div>
-        <div class="ph">Safety</div>
-        <div class="guard"><span aria-hidden="true">🛡️</span><span>Records are read before a write. Draft creation and email delivery require separate approval.</span></div>
-      </div>
-    </aside>
+
   </div>
 
   <dialog id="panel" aria-labelledby="panelTitle">
@@ -124,7 +121,7 @@
     <iframe id="pdfFrame" title="Debit note PDF attachment"></iframe>
   </dialog>
   <script src="/static/voice.js?v=minor5"></script>
-  <script src="/static/chat.js?v=minor7"></script>
-  <script src="/static/history.js?v=minor5"></script>
+  <script src="/static/chat.js?v=business1"></script>
+  <script src="/static/history.js?v=business1"></script>
 </body>
 </html>

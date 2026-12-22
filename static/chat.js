@@ -49,7 +49,7 @@ const UI=(()=>{
     ul.replaceChildren()
     list.forEach((text,i)=>{
       const li=document.createElement('li'),d=document.createElement('span'),t=document.createElement('span')
-      d.className='d';t.className='t';t.textContent=text
+      d.className='d';t.className='t';t.textContent=activityText(text)
       if(!done && i===list.length-1)li.className='cur'
       else if(!timeline)d.textContent='✓'
       li.append(d,t);ul.append(li)
@@ -144,7 +144,7 @@ const voice=typeof setupVoice==='function'?setupVoice(input,sendButton):
   {listening:false,dictated:false,configure(){},reset(){},notice(m){const s=document.querySelector('#voiceStatus');if(s)s.textContent=m}}
 const modeLabel=document.querySelector('#modeLabel')
 if(modeLabel)fetch('/mode').then(res=>res.json()).then(data=>{
-  modeLabel.textContent=data.transcription?'Groq configured':'Keyword mode'
+  modeLabel.textContent=data.transcription?'':'Keyword mode'
   modeLabel.title=data.mode
   const modelStatus=document.querySelector('#modelStatus')
   if(modelStatus)modelStatus.textContent=data.transcription?'configured':'not configured'
@@ -178,6 +178,34 @@ function add(parent,tag,text='',cls=''){
   el.className=cls
   parent.append(el)
   return el
+}
+function businessText(value){
+  return String(value ?? '')
+    .replace(/```[\s\S]*?```/g,'The request was checked against the available purchasing records.')
+    .replace(/\b(?:dbw_[\w]+\.)?platinum\.[\w.]+\b/gi,'purchasing records')
+    .replace(/\bvw_[\w]+\b/gi,'purchasing records')
+    .replace(/\b(?:openai\/)?gpt-oss-\d+b\b/gi,'AI assistant')
+    .replace(/\bGroq\b/gi,'AI assistant')
+    .replace(/\bDatabricks\b/gi,'purchasing records')
+    .replace(/\bERPNext\b/gi,'purchase system')
+    .replace(/\b(?:standalone )?POC debit note draft\b/gi,'debit note draft')
+    .replace(/\b(?:standalone )?POC draft\b/gi,'debit note draft')
+    .replace(/\bPOC\b(?![-/])/gi,'demonstration')
+    .replace(/\b(?:query_dataset|list_invoices|list_purchase_orders|create_debit_note)\b/gi,'record lookup')
+    .replace(/\b(?:ConnectionError|ServerOperationError|ModelError|HTTP \d{3})\b/gi,'service issue')
+    .replace(/\b(?:[a-z][a-z0-9]*_){2,}[a-z0-9]+\b/gi,'record field')
+}
+function activityText(value){
+  const step=String(value ?? '')
+  if(/connecting to the local agent/i.test(step))return 'Starting your request'
+  if(/choosing the next procurement step/i.test(step))return 'Understanding your request'
+  if(/asking Groq|choose tools|compose an answer/i.test(step))return 'Preparing your answer'
+  return businessText(step)
+}
+function businessColumn(value){
+  const label=String(value ?? '')
+  if(/^vw_|^dbw_/i.test(label))return 'Purchasing record'
+  return businessText(label.replaceAll('_',' '))
 }
 const pdfDialog=document.querySelector('#pdfPreview')
 const pdfFrame=document.querySelector('#pdfFrame')
@@ -294,7 +322,7 @@ function renderAnswer(parent,text,skipTables=false){
 function renderReview(parent,review){
   const card=add(parent,'div','','card ask review-card')
   const head=add(card,'div','','ch')
-  add(head,'h3','Review POC debit note draft')
+  add(head,'h3','Review debit note draft')
   add(head,'span','Approval required','chip warn')
   add(head,'span','Unposted draft','chip info')
   const facts=add(card,'dl','','kv')
@@ -306,15 +334,15 @@ function renderReview(parent,review){
     add(facts,'dt',label)
     add(facts,'dd',value,label==='Proposed recovery'?'big':'')
   }
-  add(card,'p',review.supplier_action,'review-supplier')
+  add(card,'p',businessText(review.supplier_action),'review-supplier')
   const setup=add(card,'details','','review-setup')
-  add(setup,'summary','Demo setup and safeguards')
+  add(setup,'summary','Draft details')
   const list=add(setup,'ul')
   for(const detail of [
     'Company: '+review.company,
     'Accounting item: '+review.demo_item,
     'Illustrative conversion: '+review.conversion_rate,
-    'No linked ERPNext PO or invoice, posting, stock movement, or email. Do not submit.'
+    'No linked purchase order or invoice in the purchase system. This draft has not been posted, and no email has been sent.'
   ])add(list,'li',detail)
 }
 function renderEmailResult(parent,result){
@@ -342,22 +370,19 @@ function renderDraftCreated(parent,draft){
     ['Draft',draft.reference],['Purchase order',draft.po],
     ['Supplier',draft.supplier],['Potential recovery',draft.amount]
   ]){add(facts,'dt',label);add(facts,'dd',value)}
-  add(card,'p','The draft is saved in ERPNext. No email has been sent.')
+  add(card,'p','The draft is saved in the purchase system. No email has been sent.')
   add(card,'p','Would you like me to prepare an editable email for review?')
 }
-/* run card: robot + shimmering title + progress bar + live steps */
+/* run card: activity title + progress bar + live steps */
 function working(box){
   const status=add(box,'div','','run')
   status.setAttribute('role','status')
   status.setAttribute('aria-live','polite')
   const head=add(status,'div','','run-h')
-  const mini=add(head,'span','','rw')
-  mini.dataset.state='thinking';mini.innerHTML=UI.ROBOT
-  UI.live.add(mini);box._mini=mini
-  add(head,'span','Agent activity','shim')
+  add(head,'span','Working on your request','shim')
   add(add(status,'div','','bar'),'i').setAttribute('aria-hidden','true')
   const steps=add(status,'ul','','steps')
-  UI.steps(steps,['Connecting to the local agent'])
+  UI.steps(steps,['Starting your request'])
   return steps
 }
 function watchProgress(requestId,steps){
@@ -372,7 +397,7 @@ function watchProgress(requestId,steps){
           seen=data.steps.slice(-5)
           UI.steps(steps,seen)
           UI.steps(document.querySelector('#tl'),seen)
-          UI.setState('working',seen.at(-1)+' · '+((performance.now()-started)/1000).toFixed(0)+'s')
+          UI.setState('working',activityText(seen.at(-1))+' · '+((performance.now()-started)/1000).toFixed(0)+'s')
           if(nearBottom())main.scrollTop=main.scrollHeight
         }
       }
@@ -391,7 +416,7 @@ function watchProgress(requestId,steps){
 }
 function settle(r,unsure){
   if(r.id || r.email_id){UI.setState('waiting');return}
-  if(unsure){UI.setState('idle','Limited information · verify in ERPNext');return}
+  if(unsure){UI.setState('idle','Limited information · please check the purchase record');return}
   UI.setState('success')
   setTimeout(()=>{if(!busy)UI.setState('idle')},2400)
 }
@@ -408,29 +433,29 @@ function show(box,r,archived=false,trace=null){
   box.closest('.m-agent')?.classList.toggle('uncertain',Boolean(unsure))
   const who=add(box,'div','','who')
   add(who,'b','Agent')
-  const meta=[unsure?'Limited information':r.source || 'Procurement',r.tool,r.elapsed?r.elapsed+' s':''].filter(Boolean)
+  const meta=[unsure?'Limited information':'Your procurement assistant',r.elapsed?r.elapsed+' s':''].filter(Boolean)
   add(who,'small',meta.join(' · '))
   if(trace?.length>1){
     const t=add(box,'details','','trace')
     add(t,'summary','✓ Completed '+trace.length+' steps')
     const ul=add(t,'ul')
-    trace.forEach(s=>add(ul,'li',s))
+    trace.forEach(s=>add(ul,'li',activityText(s)))
   }
   if(r.draft_created)renderDraftCreated(box,r.draft_created)
   else if(r.review?.kind==='poc_draft')renderReview(box,r.review)
   else if(r.email_result?.status==='accepted' || r.email_result?.status==='submitted')renderEmailResult(box,r.email_result)
   else if(r.summary){
-    renderAnswer(box,r.summary,Boolean(r.rows?.length))
+    renderAnswer(box,businessText(r.summary),Boolean(r.rows?.length))
     const evidence=add(box,'details','','ev')
-    add(evidence,'summary','Source details')
-    add(evidence,'p',r.text)
-  }else if(r.ai)renderAnswer(box,r.text)
-  else add(box,'p',r.text,'lead')
-  if(r.warning)add(box,'p',r.warning,'note')
+    add(evidence,'summary','How this was assessed')
+    add(evidence,'p',businessText(r.text))
+  }else if(r.ai)renderAnswer(box,businessText(r.text))
+  else add(box,'p',businessText(r.text),'lead')
+  if(r.warning)add(box,'p',businessText(r.warning),'note')
   if(r.rows?.length){
     const table=add(add(box,'div','','grid'),'table')
     const head=add(table,'tr')
-    r.columns.forEach(c=>add(head,'th',c))
+    r.columns.forEach(c=>add(head,'th',businessColumn(c)))
     for(const row of r.rows){
       const tr=add(table,'tr')
       row.forEach((value,i)=>{
@@ -442,21 +467,21 @@ function show(box,r,archived=false,trace=null){
           const actions=add(cell,'div','','cell-actions')
           const link=r.drafts?.[value]
           if(link && /^https?:\/\//i.test(link)){
-            const open=add(actions,'a','Open ERPNext','mini')
+            const open=add(actions,'a','Open purchase record','mini')
             open.href=link
             open.target='_blank'
             open.rel='noopener noreferrer'
           }else if(r.poc && !archived){
-            const draft=add(actions,'button','Review POC draft','mini pri')
+            const draft=add(actions,'button','Review debit note draft','mini pri')
             draft.type='button'
-            draft.onclick=()=>send({question:'Review POC draft '+value},'Review POC draft for '+value)
+            draft.onclick=()=>send({question:'Review POC draft '+value},'Review debit note draft for '+value)
           }
           if(/^(CF25|ACC-PINV-|MAT-PRE-)/i.test(value)){
-            const match=add(actions,'button',value.startsWith('CF25')?'Check ERPNext':'Check Databricks','mini')
+            const match=add(actions,'button',value.startsWith('CF25')?'Check linked records':'Check purchase details','mini')
             match.type='button'
             match.onclick=()=>send({question:'Show corresponding data for '+value},match.textContent+' · '+value)
           }
-        }else add(tr,'td',value)
+        }else add(tr,'td',businessText(value))
       })
     }
   }
@@ -466,7 +491,7 @@ function show(box,r,archived=false,trace=null){
     next.onclick=()=>send({question:'Show top PO cases page '+r.next_page},'PO cases · page '+r.next_page)
   }
   if(r.link && /^https?:\/\//i.test(r.link)){
-    const a=add(box,'a','Open in ERPNext ↗','btn')
+    const a=add(box,'a','Open purchase record ↗','btn')
     a.href=r.link
     a.target='_blank'
     a.rel='noopener noreferrer'
@@ -575,12 +600,6 @@ function show(box,r,archived=false,trace=null){
       ()=>send({decision:'approve',id:r.id},'Approve draft'),
       ()=>send({decision:'reject',id:r.id},'Reject'))
   }
-  if(r.text || r.summary){
-    const copy=add(box,'button','Copy response','copy-response')
-    copy.type='button'
-    copy.title='Copy response text'
-    copy.onclick=()=>copyText(r.summary || r.text,copy,'Copy response')
-  }
   if(!archived)settle(r,unsure)
 }
 async function send(body,label){
@@ -635,7 +654,7 @@ async function send(body,label){
     const who=add(box,'div','','who')
     add(who,'b','Agent')
     const card=add(box,'div','','card')
-    add(card,'p','Connection interrupted. Check the local server and try again. Verify ERPNext before repeating any approval.')
+    add(card,'p','The connection was interrupted. Please try again. Check the purchase record before repeating an approval.')
     if(body.question && !body.reset){
       const retry=add(card,'button','Retry question','btn retry-request')
       retry.type='button'

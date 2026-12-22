@@ -1,9 +1,13 @@
 """Groq function calling. The application owns document IDs and all writes."""
 import json
+import logging
+import math
 import os
 import re
 import ssl
-from time import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from time import sleep, time
 
 import requests
 import truststore
@@ -12,10 +16,22 @@ from app.databricks.analytics import DATASET_DESCRIPTION
 
 load_dotenv()
 MODEL = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
+FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL") or "openai/gpt-oss-20b"
+MAX_SHORT_RETRY_SECONDS = 2
+MAX_RATE_RETRIES_PER_MODEL = 1
+MAX_AGENT_ITERATIONS = 5
+MAX_TOOL_CALLS = 4
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 quota = {}
 
 
-def record_quota(response):
+def record_quota(response, model=MODEL):
     global quota
     headers = getattr(response, "headers", {})
     snapshot = {}
@@ -25,7 +41,7 @@ def record_quota(response):
             if isinstance(value, str) and value.isdecimal():
                 snapshot[f"{key}_{metric}"] = int(value)
     if snapshot:
-        quota = dict(snapshot, updated=int(time()), model=MODEL)
+        quota = dict(snapshot, updated=int(time()), model=model)
 TOOLS = {
     "linked_records": "Match one exact ERPNext document to live Databricks evidence or find ERPNext records for a CF25 PO.",
     "supplier_summary": "Rank suppliers by potential overbilling in Databricks.",
@@ -150,23 +166,85 @@ def transcribe(audio, mime, extension):
         raise ModelError("Could not reach the transcription service. Check your connection.") from exc
 
 
-def complete(messages, **options):
+RATE_HEADERS = (
+    "retry-after", "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests",
+    "x-ratelimit-reset-requests", "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens",
+)
+
+
+def retry_after_seconds(response):
+    value = getattr(response, "headers", {}).get("retry-after", "")
+    if not isinstance(value, str) or not value.strip():
+        return None
     try:
-        def request(opts):
-            return groq_post(
+        seconds = float(value)
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds
+    except ValueError:
+        pass
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _log_model_response(model, response):
+    headers = getattr(response, "headers", {})
+    safe = {name: value for name in RATE_HEADERS
+            if isinstance((value := headers.get(name)), str)
+            and len(value) <= 40 and re.fullmatch(r"[\w .,+:/-]+", value)}
+    model_label = model if re.fullmatch(r"[A-Za-z0-9._/-]{1,80}", model) else "invalid_model"
+    logger.info("Groq model=%s status=%s rate_limit=%s", model_label, response.status_code, safe)
+
+
+def _chat_request(messages, options, preferred_model=None):
+    """Retry only this model request; local tools are executed outside this function."""
+    limited = []
+    first = preferred_model if preferred_model in (MODEL, FALLBACK_MODEL) else MODEL
+    second = FALLBACK_MODEL if first == MODEL else MODEL
+    models = tuple(dict.fromkeys((first, second)))
+    for model in models:
+        for attempt in range(MAX_RATE_RETRIES_PER_MODEL + 1):
+            response = groq_post(
                 headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-                json={"model": MODEL, "messages": messages, **opts},
+                json={"messages": messages, **options, "model": model},
                 timeout=(5, 35), allow_redirects=False,
             )
-        response = request(options)
-        record_quota(response)
+            record_quota(response, model)
+            _log_model_response(model, response)
+            if response.status_code != 429:
+                return response, model
+            delay = retry_after_seconds(response)
+            if attempt < MAX_RATE_RETRIES_PER_MODEL and delay is not None and delay <= MAX_SHORT_RETRY_SECONDS:
+                sleep(delay)
+                continue
+            limited.append(time() + delay if delay is not None else None)
+            break
+    known = [at for at in limited if at is not None]
+    label = "Both Groq models" if len(models) == 2 else "The Groq model"
+    verb = "are" if len(models) == 2 else "is"
+    if known:
+        remaining = max(0, math.ceil(min(known) - time()))
+        raise ModelError(f"{label} {verb} rate limited. Retry after {remaining} seconds.")
+    raise ModelError(f"{label} {verb} rate limited. Please retry later.")
+
+
+def complete(messages, *, preferred_model=None, **options):
+    try:
+        def request(opts):
+            return _chat_request(messages, opts, preferred_model)
+        response, model = request(options)
         if response.status_code == 400 and options.get("tool_choice") == "required":
             error = response.json().get("error", {})
             if error.get("code") == "tool_use_failed":
                 question = messages[-1].get("content", "")
                 choices = "; ".join(f"{name}: {description.split('.')[0]}"
                                     for name, description in TOOLS.items())
-                classified = request({
+                classified, classified_model = request({
                     "messages": [
                         {"role": "system", "content": (
                             "Choose the app action that best matches the user's meaning. "
@@ -178,18 +256,13 @@ def complete(messages, **options):
                     ],
                     "response_format": {"type": "json_object"}, "temperature": 0,
                 })
-                record_quota(classified)
-                if classified.status_code == 429:
-                    retry = classified.headers.get("retry-after", "")
-                    delay = f" Retry after {retry} seconds." if retry.isdecimal() else " Please retry shortly."
-                    raise ModelError("Groq free-model rate limit reached." + delay)
                 if classified.status_code == 200:
                     try:
                         decision = json.loads(classified.json()["choices"][0]["message"]["content"])
                         name = decision["tool"]
                         if name in TOOLS:
                             if name == "answer_directly":
-                                return {"content": error.get("failed_generation", "")}
+                                return {"content": error.get("failed_generation", ""), "_model": model}
                             args = decision.get("arguments") or {}
                             if isinstance(args, dict):
                                 fields = schema(name, TOOLS[name])["function"]["parameters"]["properties"]
@@ -201,21 +274,16 @@ def complete(messages, **options):
                                 except ModelError:
                                     pass
                                 else:
-                                    return {"content": None, "tool_calls": [call]}
+                                    return {"content": None, "tool_calls": [call], "_model": classified_model}
                     except (KeyError, TypeError, ValueError, IndexError):
                         pass
-                response = request({**options, "tool_choice": "auto"})
-                record_quota(response)
+                response, model = request({**options, "tool_choice": "auto"})
         if response.status_code != 200:
-            if response.status_code == 429:
-                retry = response.headers.get("retry-after", "")
-                delay = f" Retry after {retry} seconds." if retry.isdecimal() else " Please retry shortly."
-                raise ModelError("Groq free-model rate limit reached." + delay)
             raise ModelError(f"Groq returned HTTP {response.status_code}. Check the key, model and quota.")
         message = response.json()["choices"][0]["message"]
         if not isinstance(message, dict):
             raise ValueError
-        return message
+        return {**message, "_model": model}
     except requests.exceptions.SSLError as exc:
         raise ModelError("Groq HTTPS verification failed. Check the system certificate store.") from exc
     except (requests.RequestException, ValueError, IndexError, KeyError, TypeError) as exc:
@@ -322,8 +390,10 @@ def respond(state, execute, on_progress=None):
         "say how many were returned without claiming that the entire source contains only that many. "
         "For 'find/investigate an overcharged invoice' without an ID use investigate, "
         "which checks ERPNext demo records and offers approval. For analytics use Databricks. "
-        "Overbilling percent means 100 * (invoice_value - po_total_value) / po_total_value, "
-        "using the two same-currency values in the AP view; the standard overbilling case has extra eligibility filters. "
+        "Overbilling percent means 100 * (COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)) "
+        "/ po_total_value_JOD. AP_Value_JOD is negative. Net potential recovery JOD subtracts "
+        "COALESCE(AdjustedDN_JOD, 0) from that gross JOD amount. "
+        "Do not substitute invoice value minus PO value for this recovery. "
         "A supplier range question applies the percentage filter to individual POs before grouping by supplier. "
         "For a percentage range of standard overbilling cases, use overbilling_percentage. "
         "Use group_by=supplier when asked for suppliers and group_by=po when asked for POs. "
@@ -354,21 +424,24 @@ def respond(state, execute, on_progress=None):
     records = ""
     result = None
     selected = state.get("previous", "")
-    for turn in range(5):
+    preferred_model = None
+    for turn in range(MAX_AGENT_ITERATIONS):
         try:
             if on_progress:
                 on_progress("Asking Groq to choose tools and compose an answer" if turn == 0 else
                             "Asking Groq to explain the verified results")
-            options = {"tools": SCHEMAS} if turn < 4 else {}
+            options = {"tools": SCHEMAS} if turn < MAX_AGENT_ITERATIONS - 1 else {}
             if turn == 0:
                 options.update(tool_choice="required", parallel_tool_calls=False, temperature=0)
-            message = complete(messages, **options)
+            message = complete(messages, preferred_model=preferred_model, **options)
         except ModelError as exc:
             if result is None:
                 raise
             result["reply"]["warning"] = str(exc)
             return result
         calls = message.get("tool_calls")
+        model = message.get("_model", MODEL)
+        preferred_model = model
         if not calls:
             answer = message.get("content")
             if not isinstance(answer, str) or not answer.strip():
@@ -381,14 +454,14 @@ def respond(state, execute, on_progress=None):
             if answer.startswith("[UNCERTAIN]"):
                 fallback = clarification(answer.removeprefix("[UNCERTAIN]"))
                 if result is None:
-                    return {"reply": dict(source=MODEL, ai=True, **fallback), "selected": selected}
+                    return {"reply": dict(source=model, ai=True, **fallback), "selected": selected}
                 result["reply"].update(uncertain=True, summary=fallback["text"])
                 return result
             if result is None:
-                return {"reply": dict(source=MODEL, text=answer, ai=True), "selected": selected}
+                return {"reply": dict(source=model, text=answer, ai=True), "selected": selected}
             result["reply"]["summary"] = answer
             return result
-        if not isinstance(calls, list) or len(used) + len(calls) > 4:
+        if not isinstance(calls, list) or len(used) + len(calls) > MAX_TOOL_CALLS:
             raise ModelError("Too many tool requests. Please narrow the question.")
         messages.append({"role": "assistant", "content": None, "tool_calls": calls})
         for call in calls:
@@ -397,7 +470,7 @@ def respond(state, execute, on_progress=None):
                 answer = args["answer"].strip()
                 if not grounded(answer, records or evidence):
                     answer = "[UNCERTAIN] I could not verify that claim from the available records."
-                return {"reply": dict(source=MODEL, text=answer, ai=True,
+                return {"reply": dict(source=model, text=answer, ai=True,
                                       uncertain=answer.startswith("[UNCERTAIN]")), "selected": selected}
             signature = (name, json.dumps(args, sort_keys=True), selected)
             if signature in queries:

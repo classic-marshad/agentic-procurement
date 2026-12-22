@@ -75,7 +75,7 @@ def poc_preview(doc):
                 attachment=attachment.filename(doc),
                 subject=f"[Internal test] Draft debit note review · {po} · {doc['name']}",
                 body=(f"Dear {supplier} team,\n\n"
-                      f"Our review of purchase order {po} indicates a potential pricing difference of JOD {amount:,.2f}. "
+                      f"Our review of purchase order {po} indicates potential AP overbilling of JOD {amount:,.2f}. "
                       f"We have attached draft debit note {doc['name']} for your review. The draft remains unposted.\n\n"
                       "Please confirm whether you agree with the proposed adjustment. If your records differ, "
                       "please share the relevant invoice and agreed pricing details so we can review them together.\n\n"
@@ -114,7 +114,7 @@ def poc_email_html(po, supplier, draft, amount, body=None):
     if body is None:
         body = (f"Dear {supplier} team,\n\n"
                 f"Please review the attached unposted draft debit note {draft} for purchase order {po}. "
-                f"The potential pricing difference is JOD {amount:,.2f}.\n\n"
+                f"The potential AP overbilling adjustment is JOD {amount:,.2f}.\n\n"
                 "Please confirm whether you agree with the proposed adjustment.\n\n"
                 "Kind regards,\nProcurement Team\n\n"
                 "Internal test only. No supplier has been contacted.")

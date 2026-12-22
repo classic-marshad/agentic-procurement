@@ -1,6 +1,8 @@
 import json
 import os
+import re
 from decimal import Decimal
+from html import unescape
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -30,7 +32,19 @@ class ERPNext:
             allow_redirects=False, **kwargs
         )
         if not 200 <= response.status_code < 300:
-            raise RuntimeError(f"ERPNext {method} failed (HTTP {response.status_code})")
+            detail = ""
+            if response.status_code == 417:
+                try:
+                    data = response.json()
+                    messages = json.loads(data.get("_server_messages", "[]"))
+                    detail = next((item.get("message", "") for item in messages
+                                   if isinstance(item, dict) and item.get("message")), "")
+                    detail = detail or data.get("message", "")
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            detail = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", str(detail)))).strip()[:240]
+            suffix = f": {detail}" if detail else ""
+            raise RuntimeError(f"ERPNext {method} failed (HTTP {response.status_code}){suffix}")
         return response.json(parse_float=Decimal)["data"]
 
     def invoice(self, name):
@@ -56,6 +70,24 @@ class ERPNext:
         if self.supplier_id(supplier_name) != supplier["name"]:
             raise RuntimeError("ERPNext supplier could not be verified. No draft created.")
         return supplier["name"]
+
+    def poc_setup(self, company, payable, item):
+        """Verify the local POC references before any supplier or draft write."""
+        checks = (
+            ("Company", [["name", "=", company]], '["name"]',
+             f"ERPNext POC company {company} is missing. Set ERPNEXT_POC_COMPANY to an existing company."),
+            ("Account", [["name", "=", payable], ["company", "=", company],
+                         ["account_currency", "=", "JOD"], ["account_type", "=", "Payable"],
+                         ["is_group", "=", 0]], '["name"]',
+             f"ERPNext POC JOD payable account {payable} is missing for {company}."),
+            ("Item", [["name", "=", item]], '["name"]',
+             f"ERPNext POC item {item} is missing."),
+        )
+        for kind, filters, columns, error in checks:
+            rows = self.request(kind, params={"filters": json.dumps(filters),
+                                              "fields": columns, "limit_page_length": 1})
+            if not rows:
+                raise ValueError(error)
 
     def invoices_for_po(self, po):
         """Filter on invoice lines, even when the PO predates the recent list."""

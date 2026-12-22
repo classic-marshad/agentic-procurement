@@ -1,4 +1,4 @@
-const SILENCE_MS=5000
+const SILENCE_MS=3000
 
 function setupVoice(field,submit){
   const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition
@@ -86,7 +86,7 @@ function setupVoice(field,submit){
     s.timer=setTimeout(()=>stop(s),SILENCE_MS)
   }
   function ready(s){
-    notice('Listening… Pause for 5 seconds or press Stop.')
+    notice('Listening… Pause for 3 seconds or press Stop.')
     arm(s)
   }
 

@@ -124,7 +124,7 @@ function renderChats(){
     remove.setAttribute('aria-label','Delete chat: '+chat.title)
     remove.onclick=async()=>{
       if(busy || voice.listening)return
-      if(!confirm('Delete this saved chat? ERPNext records will stay unchanged.'))return
+      if(!confirm('Delete this saved chat? Saved purchase records will stay unchanged.'))return
       remove.disabled=true
       try{
         await readPanel('/history/'+encodeURIComponent(chat.id),'DELETE')

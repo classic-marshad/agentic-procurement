@@ -132,11 +132,11 @@ With Groq configured, the model selects the source tool for every question. The 
 
 ## 4. Databricks data and all 13 fields
 
-The SQL in `app/databricks/queries.py` reads `dbw_lakehouse_we_uat.platinum.vw_rpt_ap` and, for invoice detail, `dbw_lakehouse_we_uat.platinum.vw_rpt_purchase_report`. The core candidate query selects `CF25%` POs with positive quantity and PO value, equal PO/GRN/invoice quantities, invoice value more than 1% over PO value, and positive recovery after recorded JOD adjustments. It supports an exact PO filter and a supplier-name substring filter. Results are ranked by net JOD potential recovery.
+The SQL in `app/databricks/queries.py` reads `dbw_lakehouse_we_uat.platinum.vw_rpt_ap` and, for invoice detail, `dbw_lakehouse_we_uat.platinum.vw_rpt_purchase_report`. The core candidate query selects `CF25%` POs with positive quantity and source PO value, equal PO/GRN/invoice quantities, and positive net JOD recovery. Gross JOD overbilling is `COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)`; `AP_Value_JOD` is negative. Net recovery subtracts `COALESCE(AdjustedDN_JOD, 0)`. It supports an exact PO filter and a supplier-name substring filter. Results are ranked by net JOD potential recovery.
 
 For questions that need a different filter, grouping, calculation, or PO detail, Groq can propose a SELECT over those two views. `app/databricks/analytics.py` parses and validates it, blocks writes, other sources, and non-allowlisted functions, and caps the result at 50 rows. This read-only result is evidence for an answer; it does not establish debit-note eligibility. Draft review always uses the separate fixed candidate checks and live ERPNext verification.
 
-The table displays the same 13 business fields stored in `app/erpnext/fields.py`. The screen places net recovery near the front for scanning; the ERPNext custom fields keep the source order below.
+The table displays 18 columns, including the 13 business fields stored in `app/erpnext/fields.py` and five additional JOD source measures. The screen places net recovery near the front for scanning; the ERPNext custom fields keep the source order below.
 
 | # | Databricks column | Meaning in this POC |
 | --- | --- | --- |
@@ -149,12 +149,12 @@ The table displays the same 13 business fields stored in `app/erpnext/fields.py`
 | 7 | `invoice_value` | Total billed value in the report's source amount basis. |
 | 8 | `invoice_quantity` | Billed quantity. |
 | 9 | `overbilled_value` | `invoice_value - po_total_value`, in the report's source amount basis. |
-| 10 | `overbilling_pct` | `(invoice_value / po_total_value - 1) × 100`. |
-| 11 | `overbilled_JOD` | Gross overbilled value converted to JOD using the report's `invoice_value_JOD / invoice_value` factor. |
+| 10 | `overbilling_pct` | `(overbilled_JOD / po_total_value_JOD) × 100`; the denominator must be positive. |
+| 11 | `overbilled_JOD` | `COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)`. |
 | 12 | `debit_note_already_raised_JOD` | Prior adjustment amount from `AdjustedDN_JOD`, rounded to JOD. |
 | 13 | `net_potential_recovery_JOD` | `overbilled_JOD - debit_note_already_raised_JOD`; the amount proposed for recovery in the standalone POC. |
 
-**Currency matters.** The source report does not expose a currency code for every non-JOD amount. The UI therefore labels only the three explicitly JOD fields as JOD. The `130 INR/JOD` figure used in the local ERPNext standalone draft is an **illustrative demo conversion**, not a verified market exchange rate. Do not use it to value a real posting.
+**Currency matters.** The source report does not expose a currency code for every non-JOD amount. The UI labels the JOD fields explicitly and marks source-basis amounts as such. The `130 INR/JOD` figure used in the local ERPNext standalone draft is an **illustrative demo conversion**, not a verified market exchange rate. Do not use it to value a real posting.
 
 The invoice-detail query adds invoice number, GRN number, article code, PO unit value, and a **derived invoice rate**. That rate is only calculated when the purchase report has one line for the PO and supplier, quantities, values, invoice number, and GRN agree. If those checks fail, the rate is absent and the match is described as ambiguous. Supplier ranking groups qualifying rows by supplier and reports distinct PO count and summed potential recovery; it is a ranking, not a settlement ledger.
 
@@ -381,7 +381,7 @@ After a row list, ask **“What is the buyer for the second one?”** or **“Sh
 - Chat history is plaintext in a local SQLite file. The browser owner cookie controls which threads the UI finds, but anyone who can read the database or browser profile may see saved business data.
 - Some conversation data, selected IDs, supplier names, and amounts are sent to Groq when the model is used. Do not enable the key if that data must stay within your environment.
 - The ERPNext standalone POC record has no original ERPNext PO or posted invoice. It uses demo item `M1001`, a demo payable account, and an illustrative FX rate. It is not ready for real posting or supplier settlement.
-- Databricks candidate rules intentionally narrow the population to CF25, equal-quantity, over-1% cases with a positive JOD net amount. Cases outside those rules do not appear in this list, even if another investigation might find an issue.
+- Databricks candidate rules intentionally narrow the population to CF25, equal-quantity cases with a positive JOD net amount. Cases outside those rules do not appear in this list, even if another investigation might find an issue.
 - A model answer can still misunderstand a question. Check source labels, exact IDs, amounts, and ERPNext documents before acting. The app has no live web/news tool.
 - A mail provider's acceptance does not guarantee delivery. A failed or ambiguous response after a send should be checked in the mailbox before retrying.
 

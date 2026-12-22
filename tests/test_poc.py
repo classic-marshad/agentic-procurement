@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 from chat import app
 from app.erpnext import poc
 from app.erpnext.client import ERPNext
+from app.databricks.queries import OVERBILLING_SQL
 
 
 class PocTests(unittest.TestCase):
@@ -22,6 +23,7 @@ class PocTests(unittest.TestCase):
         self.po = "CF25/PO1"
         self.row = dict(zip(poc.FIELDS, [self.po, "Example", "Buyer", 100, 1000, 100, 1100,
                                          100, 100, 10, 50, 12, 38]))
+        self.row["po_total_value_JOD"] = 1000
         self.query = self.enterContext(patch.object(poc.get_overbilling_cases.__class__, "invoke",
                                                    return_value=[self.row]))
         self.api.request.return_value = []
@@ -43,6 +45,16 @@ class PocTests(unittest.TestCase):
         self.assertEqual(result["rows"][2][0], "CF25/PO3")
         self.model.assert_not_called()
 
+    def test_jod_overbilling_allows_source_invoice_below_po(self):
+        self.row["invoice_value"] = 900
+        self.row["overbilled_value"] = -100
+        self.row["overbilling_pct"] = 5
+        result = self.review()
+        self.assertEqual(result["review"]["recovery"], "JOD 38.00")
+        self.assertIn("COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)", OVERBILLING_SQL)
+        self.assertIn("WHERE overbilled_JOD - dn_JOD > 0", OVERBILLING_SQL)
+        self.assertNotIn("invoice_value > po_total_value", OVERBILLING_SQL)
+
     def test_draft_review_blocks_an_existing_exact_erpnext_po(self):
         self.api.has_active_source_po.return_value = True
         result = self.review()
@@ -53,7 +65,7 @@ class PocTests(unittest.TestCase):
     def test_list_and_approve(self):
         with patch("chat.poc.links", return_value={}):
             result = self.send(question="Show top PO cases")
-        self.assertEqual(len(result["rows"][0]), 13)
+        self.assertEqual(len(result["rows"][0]), 18)
         result = self.review()
         self.assertIn("38.00", result["text"])
         self.assertEqual(result["review"]["recovery"], "JOD 38.00")
@@ -74,8 +86,8 @@ class PocTests(unittest.TestCase):
         self.assertEqual(payload["credit_to"], poc.PAYABLE)
         self.api.create_supplier.assert_not_called()
         self.assertNotIn("return_against", payload)
-        for field, value in self.row.items():
-            self.assertEqual(payload[poc.fields.key(field)], str(value))
+        for field in poc.FIELDS:
+            self.assertEqual(payload[poc.fields.key(field)], str(self.row[field]))
         self.assertEqual(payload["items"][0]["rate"], "38")
         self.assertEqual((payload["docstatus"], payload["update_stock"]), (0, 0))
         self.assertIn("expired", self.send(id=result["id"], decision="approve")["text"])

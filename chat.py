@@ -227,18 +227,18 @@ def model_tool(state, name, args, selected):
         rows = percentage_cases(args["min_percent"], args["max_percent"],
                                 args["include_max"], args["group_by"], limit or 5)
         group = args["group_by"]
-        columns = (["PO number", "Supplier", "Overbilling %", "Potential recovery (JOD)",
-                    "PO value", "Invoice value"] if group == "po" else
+        columns = (["PO number", "Supplier", "Overbilling % of PO JOD", "Potential recovery (JOD)",
+                    "PO value (JOD)", "Invoice value (JOD)", "AP value (JOD)", "Paid value (JOD)"] if group == "po" else
                    ["Supplier", "Qualifying POs", "Potential recovery (JOD)"])
         keys = (["po_number", "supplier_name", "overbilling_pct", "net_potential_recovery_JOD",
-                 "po_total_value", "invoice_value"] if group == "po" else
+                 "po_total_value_JOD", "invoice_value_JOD", "AP_Value_JOD", "paid_value_JOD"] if group == "po" else
                 ["supplier_name", "orders", "recovery_JOD"])
         values = [[str(row.get(key, "")) for key in keys] for row in rows]
         lower, upper = args["min_percent"], args["max_percent"]
         upper_label = "at most" if args["include_max"] else "less than"
         text = (f"Found {len(rows)} qualifying CF25 {'POs' if group == 'po' else 'suppliers'} "
                 f"with PO overbilling from {lower}% to {upper_label} {upper}%. "
-                "Calculated as (invoice value - PO value) / PO value × 100. "
+                "Calculated as (paid JOD + AP JOD) / PO JOD × 100. "
                 "Supplier totals include only POs in this percentage range. "
                 "Potential recovery is unposted and subject to review.")
         return {"selected": rows[0]["po_number"] if group == "po" and len(rows) == 1 else "",
@@ -689,19 +689,26 @@ def lookup(q, orders, debit, filters=None):
                               drafts=poc.links([r["po_number"] for r in cases]),
                               text=(f"Showing {len(cases)} CF25 overbilling case{'s' if len(cases) != 1 else ''}"
                                     + (f" of {requested} requested" if not page and requested != 20 else "")
-                                    + ", ranked by net potential recovery. Scroll across for all 13 fields.")
+                                    + ", ranked by net potential recovery. Scroll across for the JOD and source fields.")
                               if cases else "No matching CF25 cases.",
-                              columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty", "PO value",
-                                       "GRN qty", "Invoice value", "Invoice qty", "Excess", "Excess %",
-                                       "Overbilled JOD", "Already raised JOD"],
+                              columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty",
+                                       "PO value (source)", "PO value JOD", "GRN qty",
+                                       "Invoice value (source)", "Invoice value JOD", "Invoice qty",
+                                       "Invoice minus PO (source)", "Overbilling % of PO JOD",
+                                       "AP value JOD", "Paid value JOD", "Overbilled JOD",
+                                       "Already raised JOD", "Balance payable JOD"],
                               rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
-                                     *[str(r[k]) for k in poc.FIELDS[1:-1]]] for r in cases])}
+                                     *[str(r.get(k, "")) for k in ("supplier_name", "buyer_name", "po_total_qty",
+                                        "po_total_value", "po_total_value_JOD", "grn_qty", "invoice_value",
+                                        "invoice_value_JOD", "invoice_quantity", "overbilled_value",
+                                        "overbilling_pct", "AP_Value_JOD", "paid_value_JOD", "overbilled_JOD",
+                                        "debit_note_already_raised_JOD", "balance_payable_JOD")]] for r in cases])}
     if re.search(r"SUPPLIER|VENDOR|(?:OVER|POWER)[ -]*BILL|OVERCHARG|RECOVER", q):
         progress("Ranking supplier overbilling in Databricks")
         data = supplier_summary.invoke(filters or {})
         return {"reply": dict(source="Databricks",
                               text=f"Showing {len(data)} ranked supplier groups with potential overbilling. "
-                              "CF25 orders only · matched quantities · over 1% above PO value.",
+                              "CF25 orders only · matched quantities · positive net JOD recovery.",
                               columns=["Supplier", "POs", "Potential JOD"],
                               rows=[[r["supplier_name"], r["orders"], f"{r['recovery']:,.2f}"] for r in data])}
     return {"reply": {"text": "Try “show overbilling”, “list invoices”, “show debit notes” or "
@@ -759,7 +766,8 @@ def build():
 
 @app.get("/mode")
 def mode():
-    return {"mode": f"Groq · {agent.MODEL}" if agent.enabled() else "Keyword mode · no Groq key",
+    return {"mode": (f"Groq · {agent.MODEL} (fallback: {agent.FALLBACK_MODEL})"
+                     if agent.enabled() else "Keyword mode · no Groq key"),
             "transcription": agent.enabled(), "quota": agent.quota}
 
 

@@ -37,12 +37,14 @@ DATASET_DESCRIPTION = " ".join(
 )
 DATASET_DESCRIPTION += (
     " Procurement meaning: overbilling percentage for a PO is "
-    "100 * (invoice_value - po_total_value) / po_total_value, with po_total_value > 0. "
-    "Both values are source-currency amounts from vw_rpt_ap; do not use Balance_Payable "
-    "or paid_value as the denominator. To filter suppliers by an overbilling percent range, "
+    "100 * (COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)) / po_total_value_JOD, "
+    "with po_total_value_JOD > 0. AP_Value_JOD is negative. Net potential recovery JOD is "
+    "paid_value_JOD plus AP_Value_JOD minus COALESCE(AdjustedDN_JOD, 0). "
+    "Do not use invoice_value minus po_total_value as the overbilling recovery. "
+    "To filter suppliers by an overbilling percent range, "
     "first filter individual POs by that formula, then group by supplier_name. "
     "The standard overbilling-case report additionally requires CF25 POs, equal ordered/received/invoiced "
-    "quantities, more than 1% overbilling, and positive net potential recovery."
+    "quantities, and positive net potential recovery."
 )
 SAFE_FUNCTIONS = {
     "ABS", "AVG", "CAST", "COALESCE", "CONCAT", "CONTAINS", "COUNT", "COUNT_IF",

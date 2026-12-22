@@ -33,11 +33,19 @@ To enable AI functionality:
 3. Obtain an API key from the [Groq Console](https://console.groq.com/keys).
 4. Restart the chat application.
 
-The default `GROQ_MODEL` is:
+The default primary and fallback models both support Groq tool calling:
 
 ```env
 GROQ_MODEL=openai/gpt-oss-120b
+GROQ_FALLBACK_MODEL=openai/gpt-oss-20b
 ```
+
+The agent uses the same `GROQ_API_KEY` for both. A 429 response with a `Retry-After`
+of up to two seconds is retried once for that model request. Longer waits switch to
+the fallback. If both models are limited, the chat stops and displays the earliest
+known retry time. Completed Databricks and ERPNext tool actions are never retried by
+this model fallback. The server logs only the model, HTTP status, and rate-limit
+headers; it does not log prompts, records, or API keys.
 
 Check the [Groq free plan limits](https://console.groq.com/docs/rate-limits).
 
