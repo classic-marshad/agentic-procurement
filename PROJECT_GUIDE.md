@@ -119,13 +119,13 @@ When context or evidence is insufficient, the response should say what is unknow
 
 | Request example | Route and expected result |
 | --- | --- |
-| “Show top PO cases” | Databricks CF25 overbilling list, ordered by net potential recovery; the normal page shows up to 20 and can offer a next page. |
-| “Give me 3 POs” | Databricks overbilling cases, with a requested limit of three. |
+| “Show top PO cases” | Databricks CF25 overbilling list, filtered by exact ERPNext presence checks; only POs absent from ERPNext appear. |
+| “Give me 3 POs” | Up to three qualifying Databricks POs absent from ERPNext. |
 | “Show 3 ERPNext POs” | Recent ERPNext purchase orders, with a requested limit of three. If fewer are returned, the answer says how many this list showed. |
-| “List invoices” | Recent ERPNext purchase invoices. |
+| “List invoices” | Databricks invoice references for CF25 POs absent from ERPNext. |
 | “Show 3 invoices from Databricks” | Up to three qualifying AP/purchase-report detail matches. |
-| “Show debit notes” | ERPNext return invoices, because ERPNext holds debit-note documents. |
-| “Show corresponding data for CF25/PO…” | Cross-system lookup using an exact PO reference and supplier checks. |
+| “Show debit notes” | Requests an explicit ERPNext source because debit-note documents live there. |
+| “Show corresponding data for CF25/PO…” | Databricks detail for the PO, with an exact ERPNext presence check. Ask for ERPNext explicitly to read ERPNext document details. |
 | A general question | Groq answer when configured, without an unnecessary procurement lookup. |
 
 With Groq configured, the model selects the source tool for every question. The server enforces an explicit list size of 1–50 and checks exact document references; the user should still verify that the displayed source matches the request. Without Groq, keyword rules provide limited fallback behavior.
@@ -214,7 +214,7 @@ flowchart TD
     K --> L[Offer separate internal email preview]
 ```
 
-Before the preview, the backend checks one exact CF25 case, usable Databricks supplier name, equal positive PO/GRN/invoice quantities, a positive price difference, nonnegative prior adjustment, positive net recovery, and gross minus adjustment matching net within JOD 0.01. It checks that ERPNext has no linked invoice and no existing POC record for the PO. It uses an exact enabled ERPNext supplier if one exists. If absent, the preview clearly says approval will also create a local Company supplier.
+Before the preview, the backend checks one exact CF25 case, usable Databricks supplier name, equal positive PO/GRN/invoice quantities, a positive JOD overbilling amount, nonnegative prior adjustment, positive net recovery, and gross minus adjustment matching net within JOD 0.01. It checks that ERPNext has no linked invoice and no existing POC record for the PO. It uses an exact enabled ERPNext supplier if one exists. If absent, the preview clearly says approval will also create a local Company supplier.
 
 On approval the backend repeats the snapshot and duplicate checks. It creates a supplier only if needed, then creates a standalone ERPNext Purchase Invoice return with:
 
@@ -341,7 +341,7 @@ The endpoints below are for the local browser application, not a public multi-us
 
 ### See three potential cases
 
-1. Ask **“Give me 3 POs”**. The default PO-list source is Databricks overbilling cases, so the response shows up to three CF25 cases and their 13 fields.
+1. Ask **“Give me 3 POs”**. The response shows up to three qualifying CF25 cases that have no exact active ERPNext PO, linked invoice, or POC draft, with 18 result columns.
 2. Ask **“Show 3 ERPNext POs”** to explicitly query recent ERPNext PO documents. These are separate data sets; seeing one recent ERPNext demo PO does not reduce the Databricks case count to one.
 3. Select a CF25 row or ask **“Show corresponding data for CF25/PO57910”**. The backend searches for an exact ERPNext reference and checks the supplier before it calls the records a match.
 

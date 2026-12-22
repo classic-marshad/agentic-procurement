@@ -39,9 +39,9 @@ class PocTests(unittest.TestCase):
         self.query.return_value = rows
         with patch("chat.poc.links", return_value={}):
             result = self.send(question="give me 3 po")
-        self.assertEqual(result["source"], "Databricks")
+        self.assertEqual(result["source"], "Databricks + ERPNext")
         self.assertEqual(len(result["rows"]), 3)
-        self.assertEqual(self.query.call_args.args[0]["limit"], 3)
+        self.assertEqual(self.query.call_args.args[0]["limit"], 25)
         self.assertEqual(result["rows"][2][0], "CF25/PO3")
         self.model.assert_not_called()
 

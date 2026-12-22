@@ -12,7 +12,7 @@ from app.erpnext import fields
 
 FIELDS = tuple(fields.LABELS)
 load_dotenv()
-COMPANY = os.getenv("ERPNEXT_POC_COMPANY") or "Classic ABC"
+COMPANY = os.getenv("ERPNEXT_POC_COMPANY") or "Classic Technologies"
 PAYABLE = "POC Creditors JOD - CTeBS"
 ITEM = "M1001"
 RATE = 130

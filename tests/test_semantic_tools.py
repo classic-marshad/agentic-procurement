@@ -53,10 +53,11 @@ class SemanticToolTests(unittest.TestCase):
                  "po_total_value": 1000, "invoice_value": 1025}]
         args = {"min_percent": 0, "max_percent": 3,
                 "include_max": False, "group_by": "po", "limit": 3}
-        with patch("chat.percentage_cases", return_value=rows) as query:
+        with patch("chat.percentage_cases", return_value=rows) as query, \
+             patch("chat.exclude_linked_po_rows", return_value=rows):
             result = model_tool({"question": "show 3 POs with less than 3% overbilling case"},
                                 "overbilling_percentage", args, "")
-        query.assert_called_once_with(0, 3, False, "po", 3)
+        query.assert_called_once_with(0, 3, False, "po", 50)
         self.assertEqual(result["reply"]["rows"][0][0], "CF25/PO1")
         self.assertIn("less than 3%", result["reply"]["text"])
 

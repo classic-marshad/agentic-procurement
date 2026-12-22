@@ -104,6 +104,10 @@ def warehouse_invoices(limit=20, erp_empty=False):
            "WHERE invoice_number IS NOT NULL AND TRIM(invoice_number) <> '' "
            f"ORDER BY invoice_date DESC LIMIT {limit}")
     columns, rows = select_rows(sql)
+    try:
+        rows = exclude_linked_po_rows(rows, columns.index("po_number"))
+    except Exception:
+        return {"reply": agent.clarification("I could not verify the purchase order references. Please retry.")}
     prefix = "ERPNext has no visible non-return purchase invoices. " if erp_empty else ""
     return {"reply": dict(source="Databricks", selectable=True, poc=False,
                           text=prefix + f"Showing {len(rows)} Databricks invoice references from the purchase report. "
@@ -111,11 +115,28 @@ def warehouse_invoices(limit=20, erp_empty=False):
                           columns=["PO", "Invoice", "Supplier", "Invoice date"], rows=rows)}
 
 
+def warehouse_receipts(limit=20):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        return {"reply": agent.clarification("Choose 1 to 50 receipts for one request.")}
+    progress("Reading receipt references in the purchasing report")
+    sql = ("SELECT DISTINCT po_number, grn_number, supplier_name, grn_date "
+           "FROM dbw_lakehouse_we_uat.platinum.vw_rpt_purchase_report "
+           "WHERE grn_number IS NOT NULL AND TRIM(grn_number) <> '' "
+           f"ORDER BY grn_date DESC LIMIT {limit}")
+    columns, rows = select_rows(sql)
+    try:
+        rows = exclude_linked_po_rows(rows, columns.index("po_number"))
+    except Exception:
+        return {"reply": agent.clarification("I could not verify the purchase order references. Please retry.")}
+    return {"reply": dict(source="Databricks", selectable=True,
+                          text=f"Showing {len(rows)} receipt references for purchase orders absent from the purchase system.",
+                          columns=["PO", "Receipt", "Supplier", "Receipt date"], rows=rows)}
+
+
 def invoice_list(source="", limit=None):
-    if source == "Databricks":
+    if source != "ERPNext":
         return warehouse_invoices(limit or 20)
-    erp = recent("Purchase Invoice", limit=limit)
-    return erp if source == "ERPNext" or erp["reply"]["rows"] else warehouse_invoices(limit or 20, erp_empty=True)
+    return recent("Purchase Invoice", limit=limit)
 
 
 def describe(doc):
@@ -126,27 +147,20 @@ def describe(doc):
 def warehouse_details(ref, limit=20):
     progress("Querying Databricks invoice evidence")
     rows = invoice_details.invoke({"document": ref, "limit": limit})
-    progress("Checking matching purchase invoices in ERPNext")
-    api = ERPNext()
-    links = {}
-    for row in rows:
-        po = row["po_number"]
-        if po not in links and row["derived_invoice_rate"] is not None:
-            try:
-                links[po] = ", ".join(api.invoices_for_po(po)) or "No posted invoice linked by PO"
-            except (RuntimeError, ValueError, OSError):
-                links[po] = "ERPNext check unavailable"
+    try:
+        rows = exclude_linked_po_rows(rows, "po_number")
+    except Exception:
+        return {"reply": agent.clarification("I could not verify the purchase order references. Please retry.")}
     return {"selected": ref if ref.startswith("CF25") else "", "reply": dict(
         source="Databricks", selectable=True,
         text=(f"AP and purchase report, up to {limit} qualifying rows. Amounts are PO totals. Never sum repeated POs. "
               "A missing derived rate means the match is ambiguous. Source currency unavailable. "
-              "ERPNext matches use exact PO references. Verify supplier agreement." if rows else
+              "Verify supplier agreement before any action." if rows else
               "No qualifying CF25 match found in the AP and purchase reports."),
         columns=["PO", "Supplier", "Invoice", "GRN", "Item", "Ordered", "Received", "Invoiced",
                  "PO rate", "Derived invoice rate", "PO excess", "Adjusted JOD", "PO potential JOD",
-                 "ERPNext invoice"],
-        rows=[[str(v) if v is not None else "Unknown" for v in row.values()]
-              + [links.get(row["po_number"], "Ambiguous")] for row in rows])}
+                 ],
+        rows=[[str(v) if v is not None else "Unknown" for v in row.values()] for row in rows])}
 
 
 def verify_warehouse(case, doc):
@@ -201,6 +215,26 @@ def model_tool(state, name, args, selected):
     count = requested_count(state["question"])
     limit = count or args.get("limit")
     source = requested_source(state["question"])
+    if source not in ("ERPNext", "both"):
+        if name == "list_orders":
+            return unlinked_overbilling_cases(limit or 20)
+        if name == "list_invoices":
+            return warehouse_invoices(limit or 20)
+        if name == "list_receipts":
+            return warehouse_receipts(limit or 20)
+        if name == "list_debit_notes":
+            return {"reply": agent.clarification(
+                "To list debit note documents, ask for purchase-system records explicitly. "
+                "I can show potential adjustments from purchasing data without that access.")}
+        if name in ("linked_records", "review", "investigate", "invoice_details"):
+            ref = args.get("document") or mapping.reference(state) or selected
+            if ref and ref.upper().startswith("CF25"):
+                return warehouse_details(ref)
+            if name == "investigate" and not ref:
+                return warehouse_details("")
+            return {"reply": agent.clarification(
+                "That document is in the purchase system. Ask for the purchase-system record explicitly, "
+                "or give me a CF25 purchase order to check in the purchasing report.")}
     if name == "unlinked_overbilling_cases":
         return unlinked_overbilling_cases(limit or 3)
     if name == "prepare_supplier_email":
@@ -213,20 +247,43 @@ def model_tool(state, name, args, selected):
         except Exception as exc:
             return {"reply": dict(source="Databricks", **agent.clarification(
                 f"Databricks could not run this SELECT ({type(exc).__name__}). Rephrase the question or check the SQL warehouse connection."))}
-        po_column = bool(columns and columns[0].lower() == "po_number")
-        po_rows = [r[0] for r in rows if po_column and re.fullmatch(r"CF25[\w/-]+", r[0])]
+        po_index = next((i for i, column in enumerate(columns) if column.lower() == "po_number"), None)
+        try:
+            if po_index is not None:
+                rows = exclude_linked_po_rows(rows, po_index)
+        except Exception:
+            return {"reply": agent.clarification(
+                "I could not verify which purchase orders are absent from the purchase system. Please retry.")}
+        po_column = po_index == 0
+        po_rows = [r[0] for r in rows if po_column and re.fullmatch(r"CF25[\w/-]+", str(r[0]))]
         return {"selected": po_rows[0] if len(po_rows) == 1 and len(rows) == 1 else "",
                 "reply": dict(source="Databricks", selectable=po_column,
                               poc=bool(po_rows) and len(po_rows) == len(rows) and poc.enabled(),
-                              drafts=poc.links(po_rows) if po_rows and poc.enabled() else {},
+                              drafts={},
                               text=(f"Read-only query returned {len(rows)} rows (maximum 50). "
                                     "These are source records, not verified debit note eligibility.\n"
                                     f"SQL: {args['sql']}"),
                               columns=columns, rows=rows)}
     if name == "overbilling_percentage":
-        rows = percentage_cases(args["min_percent"], args["max_percent"],
-                                args["include_max"], args["group_by"], limit or 5)
+        candidates = percentage_cases(args["min_percent"], args["max_percent"],
+                                      args["include_max"], "po", 50)
+        try:
+            candidates = exclude_linked_po_rows(candidates, "po_number")
+        except Exception:
+            return {"reply": agent.clarification(
+                "I could not verify which purchase orders are absent from the purchase system. Please retry.")}
         group = args["group_by"]
+        if group == "supplier":
+            grouped = {}
+            for row in candidates:
+                supplier = row["supplier_name"]
+                item = grouped.setdefault(supplier, {"supplier_name": supplier, "orders": 0,
+                                                     "recovery_JOD": Decimal(0)})
+                item["orders"] += 1
+                item["recovery_JOD"] += Decimal(str(row["net_potential_recovery_JOD"]))
+            rows = sorted(grouped.values(), key=lambda r: r["recovery_JOD"], reverse=True)[:limit or 5]
+        else:
+            rows = candidates[:limit or 5]
         columns = (["PO number", "Supplier", "Overbilling % of PO JOD", "Potential recovery (JOD)",
                     "PO value (JOD)", "Invoice value (JOD)", "AP value (JOD)", "Paid value (JOD)"] if group == "po" else
                    ["Supplier", "Qualifying POs", "Potential recovery (JOD)"])
@@ -239,7 +296,8 @@ def model_tool(state, name, args, selected):
         text = (f"Found {len(rows)} qualifying CF25 {'POs' if group == 'po' else 'suppliers'} "
                 f"with PO overbilling from {lower}% to {upper_label} {upper}%. "
                 "Calculated as (paid JOD + AP JOD) / PO JOD × 100. "
-                "Supplier totals include only POs in this percentage range. "
+                "Supplier totals include only POs in this percentage range that were absent from the purchase system. "
+                "Results are based on the first 50 matching purchase records. "
                 "Potential recovery is unposted and subject to review.")
         return {"selected": rows[0]["po_number"] if group == "po" and len(rows) == 1 else "",
                 "reply": dict(source="Databricks", text=text, columns=columns, rows=values,
@@ -366,19 +424,40 @@ def _active_erpnext_reference(api, po):
     return False
 
 
-def unlinked_overbilling_cases(limit=3):
-    if type(limit) is not int or not 1 <= limit <= 50:
+def exclude_linked_po_rows(rows, po_index):
+    """Use only exact document-name lookups; do not read ERP document contents."""
+    if not rows:
+        return rows
+    api = ERPNext()
+    status = {}
+    result = []
+    for row in rows:
+        po = row[po_index]
+        if not isinstance(po, str) or not re.fullmatch(r"CF25[\w/-]{1,90}", po):
+            continue
+        if po not in status:
+            status[po] = _active_erpnext_reference(api, po)
+        if not status[po]:
+            result.append(row)
+    return result
+
+
+def unlinked_overbilling_cases(limit=3, *, po_number=None, supplier="", skip=0):
+    if type(limit) is not int or not 1 <= limit <= 50 or type(skip) is not int or not 0 <= skip <= 1000:
         return {"reply": agent.clarification("Choose 1 to 50 purchase orders for one request.")}
     progress("Comparing exact Databricks PO numbers with active ERPNext records")
     api = ERPNext()
-    found, scanned, checked, seen = [], 0, 0, set()
+    found, scanned, checked, matched, seen = [], 0, 0, 0, set()
+    more_candidates = False
     try:
         while len(found) < limit and scanned < 150:
             batch = get_overbilling_cases.invoke({"limit": min(25, 150 - scanned),
-                                                   "offset_rows": scanned})
+                                                   "offset_rows": scanned,
+                                                   "po_number": po_number, "supplier": supplier})
             if not batch:
                 break
             scanned += len(batch)
+            more_candidates = len(batch) == 25
             for row in batch:
                 po = row.get("po_number", "")
                 if not re.fullmatch(r"CF25[\w/-]{1,90}", po) or po in seen:
@@ -386,25 +465,39 @@ def unlinked_overbilling_cases(limit=3):
                 seen.add(po)
                 checked += 1
                 if not _active_erpnext_reference(api, po):
-                    found.append(row)
-                    if len(found) == limit:
-                        break
+                    if matched >= skip:
+                        found.append(row)
+                        if len(found) == limit:
+                            break
+                    matched += 1
             if len(batch) < 25:
+                break
+            if po_number:
                 break
     except Exception as exc:
         return {"reply": dict(source="Databricks + ERPNext",
                               text=f"Could not verify ERPNext references ({type(exc).__name__}). No unlinked POs are claimed; retry when both systems are available.")}
-    return {"reply": dict(source="Databricks + ERPNext", selectable=True,
-                          poc=bool(found) and poc.enabled(), drafts={},
+    next_page = (skip // 20 + 2 if not po_number and limit == 20 and len(found) == 20
+                 and more_candidates and scanned < 150 else None)
+    return {"selected": po_number if po_number and found else "",
+            "reply": dict(source="Databricks + ERPNext", selectable=True,
+                          poc=bool(found) and poc.enabled(), drafts={}, next_page=next_page,
                           text=(f"Showing {len(found)} of {limit} requested qualifying Databricks CF25 POs "
                                 f"with no exact active ERPNext PO, linked invoice or POC draft "
                                 f"among {checked} candidates checked. Review each PO before creating "
                                 "a draft; email needs separate approval. No draft or email was created."),
                           columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty",
-                                   "PO value", "GRN qty", "Invoice value", "Invoice qty", "Excess",
-                                   "Excess %", "Overbilled JOD", "Already raised JOD"],
+                                   "PO value (source)", "PO value JOD", "GRN qty",
+                                   "Invoice value (source)", "Invoice value JOD", "Invoice qty",
+                                   "Invoice minus PO (source)", "Overbilling % of PO JOD",
+                                   "AP value JOD", "Paid value JOD", "Overbilled JOD",
+                                   "Already raised JOD", "Balance payable JOD"],
                           rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
-                                 *[str(r[k]) for k in poc.FIELDS[1:-1]]] for r in found])}
+                                 *[str(r.get(k, "")) for k in ("supplier_name", "buyer_name", "po_total_qty",
+                                    "po_total_value", "po_total_value_JOD", "grn_qty", "invoice_value",
+                                    "invoice_value_JOD", "invoice_quantity", "overbilled_value",
+                                    "overbilling_pct", "AP_Value_JOD", "paid_value_JOD", "overbilled_JOD",
+                                    "debit_note_already_raised_JOD", "balance_payable_JOD")]] for r in found])}
 
 
 def list_request(question):
@@ -431,13 +524,11 @@ def list_request(question):
     if re.search(r"\bINVOICES?\b", q):
         return invoice_list(source, count)
     if re.search(r"\bDEBIT NOTES?\b", q):
-        if source == "Databricks":
-            return {"reply": agent.clarification("Databricks has adjustment amounts, not ERPNext debit note documents. Ask for ERPNext debit notes or Databricks overbilling cases.")}
+        if source != "ERPNext":
+            return {"reply": agent.clarification("To list debit note documents, ask for purchase-system records explicitly.")}
         return recent("Debit Note", limit=count)
     if re.search(r"\bRECEIPTS?\b", q):
-        if source == "Databricks":
-            return {"reply": agent.clarification("This Databricks tool provides GRN evidence for a PO, not a general receipt list. Give me a CF25 PO or ask for ERPNext receipts.")}
-        return recent("Purchase Receipt", limit=count)
+        return recent("Purchase Receipt", limit=count) if source == "ERPNext" else warehouse_receipts(count or 20)
     if re.search(r"\bSUPPLIERS?\b", q):
         if source == "ERPNext":
             return {"reply": agent.clarification("I don't have an ERPNext supplier-list tool in this chat. I can show Databricks supplier recovery or review an exact ERPNext supplier on a document.")}
@@ -489,8 +580,17 @@ def route(state):
         progress("Checking the selected POC draft in Databricks and ERPNext")
         return poc.proposal(ERPNext(), poc_review[1].upper())
     if agent.enabled():
-        return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
-                             on_progress=progress)
+        try:
+            return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
+                                 on_progress=progress)
+        except agent.ModelError as exc:
+            if (str(exc).startswith(("Could not get a valid Groq response", "The AI response could not be read"))
+                    and not re.search(r"\b(?:ERP\s?NEXT|ERP)\b", state["question"], re.I)):
+                fallback = list_request(state["question"])
+                if fallback is not None:
+                    progress("Continuing with the verified purchasing records")
+                    return fallback
+            raise
     q = state["question"].upper()
     if wants_unlinked_erpnext(state["question"]):
         return unlinked_overbilling_cases(requested_count(state["question"]) or 10)
@@ -500,7 +600,7 @@ def route(state):
               "SHOW RECEIPTS": "Purchase Receipt",
               "LIST DEBIT NOTES": "Debit Note"}
     if q in direct:
-        return invoice_list() if direct[q] == "Purchase Invoice" else recent(direct[q])
+        return list_request(q)
     if q == "FIND SINGLE-INVOICE DATABRICKS MATCHES":
         return warehouse_details("")
     ref = mapping.reference(state)
@@ -521,6 +621,9 @@ def route(state):
                 "Which record should I match? Enter the document ID or choose a row, for example “the second one”."))}
         if wants_fields and ref.startswith("CF25") and not (related or cross or continuation):
             return lookup("CASES", [ref], False)
+        if requested_source(q) not in ("ERPNext", "both"):
+            return warehouse_details(ref) if ref.startswith("CF25") else {
+                "reply": agent.clarification("Ask for the purchase-system record explicitly to check that document.")}
         return mapping.linked(ERPNext(), ref)
     if not explicit and mapping.ORDINAL.search(q) and state.get("choices"):
         if not ref:
@@ -538,7 +641,7 @@ def route(state):
         number = int(page[1] or 1)
         return lookup("CASES", [], False, {"offset_rows": (number - 1) * 20, "limit": 21})
     if q == "SHOW DEBIT NOTES":
-        return recent("Debit Note")
+        return {"reply": agent.clarification("Ask for purchase-system debit notes explicitly to list documents.")}
     demo = re.fullmatch(r"REVIEW POC DRAFT (CF25[\w/-]+)", q)
     if demo and poc.enabled():
         return poc.proposal(ERPNext(), demo[1])
@@ -561,6 +664,9 @@ def rules(state):
     orders = re.findall(r"\bCF25[\w/-]*", q)
     debit = re.search(r"\bDEBIT[\s-]*NOTES?\b", q)
     create = debit and re.search(r"\b(CREATE|MAKE|RAISE|GENERATE|PREPARE|ISSUE|PROPOSE)\b|^DRAFT (?:A |THE )?DEBIT", q)
+    if requested_source(q) not in ("ERPNext", "both") and (invoices or sources) and not create:
+        return {"reply": agent.clarification(
+            "Ask for the purchase-system document explicitly, or give me a CF25 purchase order to check in purchasing data.")}
     if len(invoices) + len(orders) + len(sources) > 1:
         return {"reply": {"text": "Please review one document at a time."}}
     if create and not (invoices or sources or orders):
@@ -664,51 +770,45 @@ def review_invoice(api, name, create, po=None):
 
 def lookup(q, orders, debit, filters=None):
     if debit:
-        return recent("Debit Note")
+        return recent("Debit Note") if requested_source(q) in ("ERPNext", "both") else {
+            "reply": agent.clarification("Ask for purchase-system debit notes explicitly to list documents.")}
     if "INVOICE" in q and not re.search("OVERBILL|OVERCHARG", q):
-        return recent("Purchase Invoice")
+        return invoice_list(requested_source(q))
     if "RECEIPT" in q or "GRN" in q:
-        return recent("Purchase Receipt")
-    if not orders and ("PURCHASE ORDER" in q or "ERPNEXT" in q and "PO" in q):
+        return recent("Purchase Receipt") if requested_source(q) in ("ERPNext", "both") else warehouse_receipts()
+    if not orders and requested_source(q) in ("ERPNext", "both") and ("PURCHASE ORDER" in q or "PO" in q):
         return recent("Purchase Order")
     if orders or re.search(r"\b(POs?|ORDERS?|CASES?)\b", q, re.I):
-        progress("Querying overbilling cases in Databricks")
         options = filters or {}
         page = "offset_rows" in options
-        requested = options.get("limit", 20)
-        if type(requested) is not int or not 1 <= requested <= 50 + int(page):
+        raw_limit = options.get("limit", 20)
+        if type(raw_limit) is not int or not 1 <= raw_limit <= 51:
             return {"reply": agent.clarification("Choose 1 to 50 purchase orders for one request.")}
-        cases = get_overbilling_cases.invoke({"po_number": orders[0] if orders else None,
-                                              "limit": requested, **{k: v for k, v in options.items() if k != "limit"}})
-        next_page = options["offset_rows"] // 20 + 2 if page and len(cases) > 20 else None
-        if page:
-            cases = cases[:20]
-        progress("Checking ERPNext for existing debit note drafts")
-        return {"selected": orders[0] if orders and cases else "",
-                "reply": dict(source="Databricks", selectable=True, poc=poc.enabled(), next_page=next_page,
-                              drafts=poc.links([r["po_number"] for r in cases]),
-                              text=(f"Showing {len(cases)} CF25 overbilling case{'s' if len(cases) != 1 else ''}"
-                                    + (f" of {requested} requested" if not page and requested != 20 else "")
-                                    + ", ranked by net potential recovery. Scroll across for the JOD and source fields.")
-                              if cases else "No matching CF25 cases.",
-                              columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty",
-                                       "PO value (source)", "PO value JOD", "GRN qty",
-                                       "Invoice value (source)", "Invoice value JOD", "Invoice qty",
-                                       "Invoice minus PO (source)", "Overbilling % of PO JOD",
-                                       "AP value JOD", "Paid value JOD", "Overbilled JOD",
-                                       "Already raised JOD", "Balance payable JOD"],
-                              rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
-                                     *[str(r.get(k, "")) for k in ("supplier_name", "buyer_name", "po_total_qty",
-                                        "po_total_value", "po_total_value_JOD", "grn_qty", "invoice_value",
-                                        "invoice_value_JOD", "invoice_quantity", "overbilled_value",
-                                        "overbilling_pct", "AP_Value_JOD", "paid_value_JOD", "overbilled_JOD",
-                                        "debit_note_already_raised_JOD", "balance_payable_JOD")]] for r in cases])}
+        requested = raw_limit - int(page)
+        return unlinked_overbilling_cases(min(requested, 50), po_number=orders[0] if orders else None,
+                                          supplier=options.get("supplier", ""),
+                                          skip=options.get("offset_rows", 0))
     if re.search(r"SUPPLIER|VENDOR|(?:OVER|POWER)[ -]*BILL|OVERCHARG|RECOVER", q):
-        progress("Ranking supplier overbilling in Databricks")
-        data = supplier_summary.invoke(filters or {})
+        progress("Ranking supplier overbilling in purchasing records")
+        options = filters or {}
+        cases = get_overbilling_cases.invoke({"limit": 50, "supplier": options.get("supplier", "")})
+        try:
+            cases = exclude_linked_po_rows(cases, "po_number")
+        except Exception:
+            return {"reply": agent.clarification(
+                "I could not verify which purchase orders are absent from the purchase system. Please retry.")}
+        grouped = {}
+        for row in cases:
+            supplier = row["supplier_name"]
+            item = grouped.setdefault(supplier, {"supplier_name": supplier, "orders": 0,
+                                                 "recovery": Decimal(0)})
+            item["orders"] += 1
+            item["recovery"] += Decimal(str(row["net_potential_recovery_JOD"]))
+        data = sorted(grouped.values(), key=lambda r: r["recovery"], reverse=True)[:options.get("limit", 20)]
         return {"reply": dict(source="Databricks",
                               text=f"Showing {len(data)} ranked supplier groups with potential overbilling. "
-                              "CF25 orders only · matched quantities · positive net JOD recovery.",
+                              "CF25 orders absent from the purchase system among the first 50 candidates; "
+                              "matched quantities and positive net JOD recovery.",
                               columns=["Supplier", "POs", "Potential JOD"],
                               rows=[[r["supplier_name"], r["orders"], f"{r['recovery']:,.2f}"] for r in data])}
     return {"reply": {"text": "Try “show overbilling”, “list invoices”, “show debit notes” or "
@@ -1074,7 +1174,7 @@ def chat():
                     reply["warning"] = "This exchange could not be saved locally."
             return reply
     except agent.ModelError as exc:
-        return {"source": "Groq", "text": str(exc)}
+        return {"source": "Groq", "text": str(exc), "error": True}
     except (RuntimeError, ValueError) as exc:
         if str(exc) == "ERPNext GET failed (HTTP 404)" and "decision" not in body:
             return dict(source="ERPNext", **agent.clarification(

@@ -88,7 +88,7 @@ Important considerations:
 
 Up to eight recent conversation exchanges, including truncated evidence, can be sent to Groq.
 
-The usage panel displays the latest chat rate-limit headers received since the server started.
+Provider quota information remains available through the server mode endpoint for operators; the business UI does not show it.
 
 ## 5. Databricks and ERPNext Integration
 

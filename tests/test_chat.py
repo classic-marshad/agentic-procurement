@@ -32,6 +32,9 @@ class ChatTests(unittest.TestCase):
         api.original["name"] = "ACC-PINV-2026-00123"
         self.api = api
         self.enterContext(patch("chat.ERPNext", return_value=api))
+        self.enterContext(patch("chat.exclude_linked_po_rows", side_effect=lambda rows, _: rows))
+        self.cases = self.enterContext(patch("chat.get_overbilling_cases"))
+        self.cases.invoke.return_value = []
         self.write = self.enterContext(patch("chat.create_draft", return_value="Verified | http://localhost/test"))
 
     def send(self, **body):
@@ -39,7 +42,7 @@ class ChatTests(unittest.TestCase):
 
     def test_progress_reports_real_erpnext_step(self):
         request_id = "e7ff8fb0-49b6-4bb6-b4a8-19c04f6054be"
-        self.send(question="List invoices", request_id=request_id)
+        self.send(question="List ERPNext invoices", request_id=request_id)
         response = self.client.get("/chat/progress/" + request_id,
                                    headers={"X-Local-Chat": "1"})
         self.assertEqual(response.status_code, 200)
@@ -65,14 +68,15 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(reply["rows"][0][1], "INV-1")
         self.assertIn("LIMIT 3", query.call_args.args[0])
 
-    def test_unqualified_invoice_list_falls_back_when_erpnext_has_no_regular_invoices(self):
+    def test_unqualified_invoice_list_uses_purchasing_report_without_erpnext_read(self):
         self.api.recent = Mock(return_value=[])
         with patch("chat.select_rows", return_value=(["po_number", "invoice_number", "supplier_name", "invoice_date"],
                                                      [["CF25/PO1", "DBX-1", "Supplier", "2025-01-01"]])):
             reply = self.send(question="List invoices")
         self.assertEqual(reply["source"], "Databricks")
-        self.assertIn("ERPNext has no visible", reply["text"])
+        self.assertIn("invoice references", reply["text"])
         self.assertEqual(reply["rows"][0][1], "DBX-1")
+        self.api.recent.assert_not_called()
 
 
     @patch.dict("os.environ", GROQ_API_KEY="test")
@@ -109,7 +113,7 @@ class ChatTests(unittest.TestCase):
     def test_model_review(self):
         post = self.model("review")
         request_id = "d7d1aab2-d379-4baa-8da6-047c5d50d26e"
-        reply = self.send(question="Anything unusual on ACC-PINV-2026-00123?",
+        reply = self.send(question="Anything unusual on ERPNext ACC-PINV-2026-00123?",
                           request_id=request_id)
         self.assertIn("rate difference", reply["summary"])
         tool = post.call_args.kwargs["json"]["messages"][-1]
@@ -154,7 +158,7 @@ class ChatTests(unittest.TestCase):
     def test_investigation_without_id_and_followup(self):
         self.api.recent = Mock(return_value=[self.api.original])
         post = self.model("investigate")
-        proposal = self.send(question="Find an overcharged invoice")
+        proposal = self.send(question="Find an overcharged ERPNext invoice")
         self.assertIn("10,000", proposal["text"])
         self.assertIn("Rejected", self.send(id=proposal["id"], decision="reject")["text"])
         self.send(question="Explain the amount")
@@ -172,7 +176,7 @@ class ChatTests(unittest.TestCase):
             {"id": "2", "type": "function", "function": {"name": "review",
              "arguments": json.dumps({"document": self.api.original["name"]})}}]}}]}
         post.side_effect = [first, call, final]
-        reply = self.send(question="Review the first invoice")
+        reply = self.send(question="Review the first ERPNext invoice")
         self.assertEqual(reply["tool"], "list_invoices → review")
         self.assertIn("10,000", reply["text"])
         self.write.assert_not_called()
@@ -329,7 +333,7 @@ class ChatTests(unittest.TestCase):
             self.write.assert_not_called()
 
     def test_model_proposal_requires_approval(self):
-        self.send(question="Review ACC-PINV-2026-00123")
+        self.send(question="Review ERPNext ACC-PINV-2026-00123")
         post = self.model("propose")
         result = self.send(question="Can you draft the correction for that one?")
         self.write.assert_not_called()
@@ -338,7 +342,7 @@ class ChatTests(unittest.TestCase):
         post.assert_called_once()
 
     def test_model_cannot_write_or_supply_arguments(self):
-        self.send(question="Review ACC-PINV-2026-00123")
+        self.send(question="Review ERPNext ACC-PINV-2026-00123")
         for name, args in [("create_draft", "{}"), ("propose", '{"approved":true}')]:
             self.model(name, args)
             result = self.send(question="Can you draft the correction for that one?")
@@ -347,7 +351,7 @@ class ChatTests(unittest.TestCase):
         self.write.assert_not_called()
 
     def test_resume_once(self):
-        r = self.send(question="Review ACC-PINV-2026-00123")
+        r = self.send(question="Review ERPNext ACC-PINV-2026-00123")
         self.assertIn("10,000", r["text"])
         self.assertNotIn("id", r)
         r = self.send(question="create a debit note")
@@ -368,16 +372,14 @@ class ChatTests(unittest.TestCase):
         self.write.assert_not_called()
 
     def test_suppliers(self):
-        with patch("chat.supplier_summary") as tool:
-            tool.invoke.return_value = [{"supplier_name":"Steel", "orders":1, "recovery":42}]
-            self.assertEqual(self.send(question="Which suppliers overbilled us?")["rows"][0][0], "Steel")
-            self.write.assert_not_called()
+        self.cases.invoke.return_value = [{"po_number": "CF25/PO1", "supplier_name": "Steel",
+                                           "net_potential_recovery_JOD": 42}]
+        self.assertEqual(self.send(question="Which suppliers overbilled us?")["rows"][0][0], "Steel")
+        self.write.assert_not_called()
 
     def test_databricks_clears_previous_selection(self):
-        self.send(question="Review ACC-PINV-2026-00123")
-        with patch("chat.supplier_summary") as tool:
-            tool.invoke.return_value = []
-            self.assertEqual(self.send(question="show me the power billing")["source"], "Databricks")
+        self.send(question="Review ERPNext ACC-PINV-2026-00123")
+        self.assertEqual(self.send(question="show me the power billing")["source"], "Databricks")
         self.api.recent = Mock(return_value=[])
         r = self.send(question="Create a debit note")
         self.api.recent.assert_called_once_with("Purchase Invoice")
@@ -386,7 +388,7 @@ class ChatTests(unittest.TestCase):
 
     def test_list_drafts(self):
         self.api.recent = Mock(return_value=[])
-        self.send(question="show draft debit notes")
+        self.send(question="show ERPNext draft debit notes")
         self.api.recent.assert_called_once_with("Debit Note")
 
     def test_no_reuse_after_new_request(self):

@@ -75,7 +75,7 @@ class ERPNext:
         """Verify the local POC references before any supplier or draft write."""
         checks = (
             ("Company", [["name", "=", company]], '["name"]',
-             f"ERPNext POC company {company} is missing. Set ERPNEXT_POC_COMPANY to an existing company."),
+             f"Draft company {company} is unavailable. Ask an administrator to check the company setting."),
             ("Account", [["name", "=", payable], ["company", "=", company],
                          ["account_currency", "=", "JOD"], ["account_type", "=", "Payable"],
                          ["is_group", "=", 0]], '["name"]',

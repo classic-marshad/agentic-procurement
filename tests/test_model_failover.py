@@ -27,6 +27,24 @@ class GroqFailoverTests(unittest.TestCase):
                          ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
         sleep.assert_not_called()
 
+    def test_invalid_primary_message_uses_fallback_model_once(self):
+        invalid = response(200)
+        invalid.json.return_value = {"choices": []}
+        with patch("app.agent.groq_post", side_effect=[invalid, response(200, {"content": "Ready"})]) as post:
+            message = agent.complete([{"role": "user", "content": "Show cases"}])
+        self.assertEqual(message["content"], "Ready")
+        self.assertEqual(message["_model"], "openai/gpt-oss-20b")
+        self.assertEqual([call.kwargs["json"]["model"] for call in post.call_args_list],
+                         ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+
+    def test_invalid_both_models_stops_after_two_requests(self):
+        invalid = response(200)
+        invalid.json.return_value = {"choices": []}
+        with patch("app.agent.groq_post", side_effect=[invalid, invalid]) as post:
+            with self.assertRaisesRegex(agent.ModelError, "AI response could not be read"):
+                agent.complete([{"role": "user", "content": "Show cases"}])
+        self.assertEqual(post.call_count, 2)
+
     def test_short_retry_after_retries_once_on_primary(self):
         with patch("app.agent.groq_post", side_effect=[response(429, retry=1), response(200)]) as post, \
              patch("app.agent.sleep") as sleep:

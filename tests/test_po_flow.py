@@ -71,7 +71,7 @@ class PurchaseOrderFlow(unittest.TestCase):
         self.assertIn("Rejected", self.decide(proposal, "reject")["text"])
         self.decide(proposal, "approve")
         self.assertFalse(self.posts)
-        self.assertEqual(self.send(PO)["prepare"], PO)
+        self.assertEqual(self.send("Review ERPNext " + PO)["prepare"], PO)
         proposal = self.send("Create a debit note for this PO")
         self.assertFalse(self.posts)
         result = self.decide(proposal, "approve")

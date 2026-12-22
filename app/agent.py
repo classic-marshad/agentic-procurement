@@ -43,18 +43,18 @@ def record_quota(response, model=MODEL):
     if snapshot:
         quota = dict(snapshot, updated=int(time()), model=model)
 TOOLS = {
-    "linked_records": "Match one exact ERPNext document to live Databricks evidence or find ERPNext records for a CF25 PO.",
-    "supplier_summary": "Rank suppliers by potential overbilling in Databricks.",
-    "overbilling_cases": "Rank CF25 purchase order cases or inspect the specified CF25 PO.",
+    "linked_records": "Match one exact purchase-system document to purchasing data only when the user explicitly asks for ERP or ERPNext records.",
+    "supplier_summary": "Rank suppliers from qualifying purchase orders absent from the purchase system.",
+    "overbilling_cases": "Rank CF25 purchase order cases absent from the purchase system or inspect one CF25 PO.",
     "unlinked_overbilling_cases": "Find qualifying CF25 Databricks POs absent from ERPNext by exact PO number, including active orders, invoices and POC drafts. Use when asked for POs not in ERPNext or candidates for standalone debit notes.",
-    "list_invoices": "List purchase invoices. Use ERPNext when explicitly requested; otherwise show visible ERPNext invoices or fall back to Databricks purchase-report invoice references if ERPNext has none. This does not include debit note returns.",
-    "list_orders": "List recent ERPNext purchase orders only when the user explicitly requests ERPNext. For unqualified PO lists, use Databricks overbilling_cases.",
-    "list_receipts": "List recent ERPNext purchase receipts.",
-    "list_debit_notes": "List recent ERPNext debit notes.",
+    "list_invoices": "List invoice references from purchasing data by default. Read purchase-system invoices only when the user explicitly requests ERP or ERPNext.",
+    "list_orders": "List recent purchase-system orders only when the user explicitly requests ERP or ERPNext. Otherwise use purchasing data and exclude orders found there.",
+    "list_receipts": "List receipt references from purchasing data by default. Read purchase-system receipts only when explicitly requested.",
+    "list_debit_notes": "List purchase-system debit note documents only when the user explicitly requests ERP or ERPNext.",
     "review": "Inspect the referenced or last selected document without proposing a draft.",
     "propose": "Only on explicit request to prepare a debit note, start human review.",
 }
-TOOLS["investigate"] = "Find an overcharged ERPNext demo invoice, check PO, receipt and adjustments, explain and offer approval."
+TOOLS["investigate"] = "Investigate purchasing data by default; inspect a purchase-system invoice only when the user explicitly requests ERP or ERPNext."
 TOOLS["invoice_details"] = "Find single-invoice Databricks price matches without a document, or inspect a CF25 PO or supplier invoice number, item and GRN."
 TOOLS["draft_totals"] = "Count unique verified drafts created during this chat and sum potential recovery by currency."
 TOOLS["prepare_supplier_email"] = "Prepare an internal test email preview for a selected unposted POC debit note. Never send it."
@@ -201,12 +201,12 @@ def _log_model_response(model, response):
     logger.info("Groq model=%s status=%s rate_limit=%s", model_label, response.status_code, safe)
 
 
-def _chat_request(messages, options, preferred_model=None):
+def _chat_request(messages, options, preferred_model=None, fallback_only=False):
     """Retry only this model request; local tools are executed outside this function."""
     limited = []
     first = preferred_model if preferred_model in (MODEL, FALLBACK_MODEL) else MODEL
     second = FALLBACK_MODEL if first == MODEL else MODEL
-    models = tuple(dict.fromkeys((first, second)))
+    models = (first,) if fallback_only else tuple(dict.fromkeys((first, second)))
     for model in models:
         for attempt in range(MAX_RATE_RETRIES_PER_MODEL + 1):
             response = groq_post(
@@ -280,13 +280,34 @@ def complete(messages, *, preferred_model=None, **options):
                 response, model = request({**options, "tool_choice": "auto"})
         if response.status_code != 200:
             raise ModelError(f"Groq returned HTTP {response.status_code}. Check the key, model and quota.")
-        message = response.json()["choices"][0]["message"]
-        if not isinstance(message, dict):
-            raise ValueError
+        try:
+            message = response.json()["choices"][0]["message"]
+            if not isinstance(message, dict) or not (message.get("tool_calls") or
+                                                     isinstance(message.get("content"), str)
+                                                     and message["content"].strip()):
+                raise ValueError("Missing assistant message")
+        except (ValueError, IndexError, KeyError, TypeError) as exc:
+            logger.warning("Groq invalid response model=%s status=%s cause=%s",
+                           model if re.fullmatch(r"[A-Za-z0-9._/-]{1,80}", model) else "invalid_model",
+                           response.status_code, type(exc).__name__)
+            if model != FALLBACK_MODEL and FALLBACK_MODEL != MODEL:
+                fallback, fallback_model = _chat_request(messages, options, FALLBACK_MODEL,
+                                                         fallback_only=True)
+                if fallback.status_code == 200:
+                    try:
+                        other = fallback.json()["choices"][0]["message"]
+                        if isinstance(other, dict) and (other.get("tool_calls") or
+                                                         isinstance(other.get("content"), str)
+                                                         and other["content"].strip()):
+                            return {**other, "_model": fallback_model}
+                    except (ValueError, IndexError, KeyError, TypeError):
+                        pass
+            raise ModelError("The AI response could not be read. Please retry.") from exc
         return {**message, "_model": model}
     except requests.exceptions.SSLError as exc:
         raise ModelError("Groq HTTPS verification failed. Check the system certificate store.") from exc
     except (requests.RequestException, ValueError, IndexError, KeyError, TypeError) as exc:
+        logger.warning("Groq request failed cause=%s", type(exc).__name__)
         raise ModelError("Could not get a valid Groq response. Check connectivity and retry.") from exc
 
 
@@ -379,17 +400,22 @@ def respond(state, execute, on_progress=None):
         "real-time facts unavailable from your tools. Do not treat missing results as proof of absence. "
         "If only part is known, distinguish verified facts from what is missing. "
         "Never use a different invoice as a substitute for an unknown one. "
-        "Use linked_records for corresponding data in the other system. Only trust exact verified links. "
+        "Use linked_records for corresponding purchase-system details only when the user explicitly asks for ERP or ERPNext. Only trust exact verified links. "
         "Never assume which row is intended if multiple records are visible. "
         "Use prior evidence for follow-ups. Use tools for live facts. You can chain up to 4 calls. "
         "For live procurement requests, call a connected tool; do not answer from memory or invent tool limits. "
         "For ordinary general questions, use answer_directly. "
-        "For unqualified PO list requests in this procurement app, use Databricks overbilling_cases; "
-        "only use list_orders when the user asks for records inside ERPNext. For POs absent from ERPNext or POs with no debit note draft, use unlinked_overbilling_cases, even when the request mentions ERPNext. If the user names a source, keep that source. "
+        "For ordinary purchase-order, invoice, receipt, supplier and overbilling questions, read purchasing data first. "
+        "Never read ERPNext invoice, order or receipt details unless the user explicitly asks for ERP or ERPNext. "
+        "The server may check exact ERPNext document names solely to exclude existing POs; that is not permission to read full ERPNext records. "
+        "Return only purchase-order rows absent from ERPNext for default lists and investigations. "
+        "Use overbilling_cases for default qualifying PO lists and unlinked_overbilling_cases when the user explicitly asks for absence or no draft. "
+        "Only use list_orders for an explicit ERP or ERPNext request. "
+        "Explicit debit-note draft review, approval, and email actions retain their required purchase-system verification. "
         "Honor an explicit record count with the limit argument, up to 50; if fewer are visible, "
         "say how many were returned without claiming that the entire source contains only that many. "
-        "For 'find/investigate an overcharged invoice' without an ID use investigate, "
-        "which checks ERPNext demo records and offers approval. For analytics use Databricks. "
+        "For 'find/investigate an overcharged invoice' without an ID use purchasing-report evidence; "
+        "do not inspect purchase-system invoices unless explicitly requested. For analytics use Databricks. "
         "Overbilling percent means 100 * (COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)) "
         "/ po_total_value_JOD. AP_Value_JOD is negative. Net potential recovery JOD subtracts "
         "COALESCE(AdjustedDN_JOD, 0) from that gross JOD amount. "

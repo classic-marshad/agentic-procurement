@@ -416,6 +416,7 @@ function watchProgress(requestId,steps){
 }
 function settle(r,unsure){
   if(r.id || r.email_id){UI.setState('waiting');return}
+  if(r.error){UI.setState('error');return}
   if(unsure){UI.setState('idle','Limited information · please check the purchase record');return}
   UI.setState('success')
   setTimeout(()=>{if(!busy)UI.setState('idle')},2400)
@@ -429,15 +430,17 @@ function show(box,r,archived=false,trace=null){
     box=add(box,'div','','body')
   }
   box.replaceChildren()
-  const unsure=r.uncertain || r.rows?.length===0 && r.tool!=='draft_totals'
+  const unsure=r.error || r.uncertain || r.rows?.length===0 && r.tool!=='draft_totals'
   box.closest('.m-agent')?.classList.toggle('uncertain',Boolean(unsure))
   const who=add(box,'div','','who')
   add(who,'b','Agent')
-  const meta=[unsure?'Limited information':'Your procurement assistant',r.elapsed?r.elapsed+' s':''].filter(Boolean)
+  const meta=[r.error?'Request interrupted':unsure?'Limited information':'Your procurement assistant',
+              r.elapsed?r.elapsed+' s':''].filter(Boolean)
   add(who,'small',meta.join(' · '))
   if(trace?.length>1){
     const t=add(box,'details','','trace')
-    add(t,'summary','✓ Completed '+trace.length+' steps')
+    if(r.error)t.classList.add('failed')
+    add(t,'summary',r.error?'Request stopped after '+trace.length+' steps':'✓ Completed '+trace.length+' steps')
     const ul=add(t,'ul')
     trace.forEach(s=>add(ul,'li',activityText(s)))
   }

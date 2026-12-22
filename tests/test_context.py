@@ -38,12 +38,12 @@ class ContextTests(unittest.TestCase):
         return response.get_json()
 
     def test_reopen_and_match_after_clarification(self):
-        self.ask("Show debit notes")
+        self.ask("Show ERPNext debit notes")
         saved = self.client.get("/history/"+THREAD, headers=HEADERS).get_json()
         self.assertEqual(len(saved["turns"]), 1)
         self.assertTrue(self.ask("Show its corresponding data")["uncertain"])
         self.query.invoke.assert_not_called()
-        result = self.ask("the second one")
+        result = self.ask("Show corresponding ERPNext data for the second one")
         self.assertIn("CF25/PO2", result["text"])
         self.api.invoice.assert_called_once_with("ACC-PINV-2")
         self.assertEqual(len(result["rows"]), 13)

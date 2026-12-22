@@ -69,7 +69,7 @@ class ReadOnlyAnalyticsTests(unittest.TestCase):
         with (patch("chat.select_rows", return_value=(["po_number", "supplier_name"],
                 [["CF25/PO1", "Example supplier"]])),
               patch("chat.poc.enabled", return_value=True),
-              patch("chat.poc.links", return_value={})):
+              patch("chat.exclude_linked_po_rows", side_effect=lambda rows, _: rows)):
             result = model_tool({"question": "Show this PO"}, "query_dataset",
                                 {"sql": f"SELECT po_number, supplier_name FROM {AP}"}, "")
         self.assertEqual(result["selected"], "CF25/PO1")
