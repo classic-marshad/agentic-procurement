@@ -58,11 +58,21 @@ class ChatTests(unittest.TestCase):
         self.assertIn("1 of the 3 requested", reply["text"])
 
     def test_databricks_invoice_count_reaches_query(self):
-        with patch("chat.invoice_details") as tool:
-            tool.invoke.return_value = []
+        with patch("chat.select_rows", return_value=(["po_number", "invoice_number", "supplier_name", "invoice_date"],
+                                                     [["CF25/PO1", "INV-1", "Supplier", "2025-01-01"]])) as query:
             reply = self.send(question="show 3 invoices from Databricks")
         self.assertEqual(reply["source"], "Databricks")
-        tool.invoke.assert_called_once_with({"document": "", "limit": 3})
+        self.assertEqual(reply["rows"][0][1], "INV-1")
+        self.assertIn("LIMIT 3", query.call_args.args[0])
+
+    def test_unqualified_invoice_list_falls_back_when_erpnext_has_no_regular_invoices(self):
+        self.api.recent = Mock(return_value=[])
+        with patch("chat.select_rows", return_value=(["po_number", "invoice_number", "supplier_name", "invoice_date"],
+                                                     [["CF25/PO1", "DBX-1", "Supplier", "2025-01-01"]])):
+            reply = self.send(question="List invoices")
+        self.assertEqual(reply["source"], "Databricks")
+        self.assertIn("ERPNext has no visible", reply["text"])
+        self.assertEqual(reply["rows"][0][1], "DBX-1")
 
 
     @patch.dict("os.environ", GROQ_API_KEY="test")
@@ -135,7 +145,8 @@ class ChatTests(unittest.TestCase):
     def test_empty_records_skip_speculation(self):
         self.api.recent = Mock(return_value=[])
         post = self.model("list_invoices")
-        reply = self.send(question="What invoices are visible?")
+        with patch("chat.select_rows", return_value=(["po_number", "invoice_number"], [])):
+            reply = self.send(question="What invoices are visible?")
         self.assertTrue(reply["uncertain"])
         self.assertNotIn("summary", reply)
         post.assert_called_once()

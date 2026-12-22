@@ -35,10 +35,20 @@ DATASET_DESCRIPTION = " ".join(
     f"{CATALOG}.{SCHEMA}.{view} columns: {', '.join(columns)}."
     for view, columns in VIEWS.items()
 )
+DATASET_DESCRIPTION += (
+    " Procurement meaning: overbilling percentage for a PO is "
+    "100 * (invoice_value - po_total_value) / po_total_value, with po_total_value > 0. "
+    "Both values are source-currency amounts from vw_rpt_ap; do not use Balance_Payable "
+    "or paid_value as the denominator. To filter suppliers by an overbilling percent range, "
+    "first filter individual POs by that formula, then group by supplier_name. "
+    "The standard overbilling-case report additionally requires CF25 POs, equal ordered/received/invoiced "
+    "quantities, more than 1% overbilling, and positive net potential recovery."
+)
 SAFE_FUNCTIONS = {
     "ABS", "AVG", "CAST", "COALESCE", "CONCAT", "CONTAINS", "COUNT", "COUNT_IF",
-    "CURRENT_DATE", "DATE_ADD", "DATE_SUB", "DATE_TRUNC", "DAY", "IF", "LENGTH",
-    "LOWER", "MAX", "MIN", "MONTH", "NULLIF", "ROUND", "SAFE_DIVIDE", "SUBSTRING",
+    "CURRENT_DATE", "DATE_ADD", "DATE_SUB", "DATE_TRUNC", "DATEDIFF", "DAY",
+    "FLOOR", "CEIL", "GREATEST", "IF", "IFNULL", "LEAST", "LENGTH", "LOWER",
+    "MAX", "MIN", "MONTH", "NULLIF", "ROUND", "SAFE_DIVIDE", "SUBSTRING",
     "SUM", "TRIM", "TRY_CAST", "TRY_DIVIDE", "TS_OR_DS_TO_DATE", "UPPER", "YEAR",
 }
 MAX_ROWS = 50
@@ -60,8 +70,10 @@ def validate_select(statement: str) -> str:
             raise ValueError("Only read-only SELECT expressions are allowed.")
         if isinstance(node, exp.With) and node.args.get("recursive"):
             raise ValueError("Recursive queries are not available.")
-        if isinstance(node, exp.Func) and node.sql_name().upper() not in SAFE_FUNCTIONS:
-            raise ValueError("This query uses a function outside the read-only allowlist.")
+        if isinstance(node, exp.Func) and not isinstance(node, (exp.Connector, exp.Case)):
+            function = node.name.upper() if isinstance(node, exp.Anonymous) else node.sql_name().upper()
+            if function not in SAFE_FUNCTIONS:
+                raise ValueError(f"This query uses an unsupported SQL function: {function}.")
     ctes = {cte.alias.lower() for cte in tree.find_all(exp.CTE)}
     tables = list(tree.find_all(exp.Table))
     if not tables:

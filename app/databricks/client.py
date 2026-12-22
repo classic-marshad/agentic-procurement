@@ -1,6 +1,7 @@
 from databricks import sql
 from app.config import get_databricks_config
-from app.databricks.queries import OVERBILLING_SQL, SUPPLIER_SQL, DETAIL_SQL
+from app.databricks.queries import (OVERBILLING_SQL, SUPPLIER_SQL, DETAIL_SQL,
+                                     PERCENTAGE_PO_SQL, PERCENTAGE_SUPPLIER_SQL)
 from langchain_core.tools import tool
 from threading import Lock
 from time import monotonic
@@ -103,6 +104,19 @@ def get_overbilling_cases(po_number: str | None = None, limit: int = 5, supplier
 def supplier_summary(supplier: str = "", limit: int = 20) -> list[dict]:
     """List suppliers with potential recovery across all qualifying CF25 rows."""
     return query(SUPPLIER_SQL, {"po_number": "", "supplier": supplier, "limit": limit})
+
+
+def percentage_cases(min_percent: float, max_percent: float, include_max: bool,
+                     group_by: str, limit: int = 5) -> list[dict]:
+    """Read standard CF25 cases, applying percentage bounds before supplier grouping."""
+    if (group_by not in ("po", "supplier") or type(include_max) is not bool
+            or type(limit) is not int or not 1 <= limit <= 50
+            or type(min_percent) not in (int, float) or type(max_percent) not in (int, float)
+            or not -100 <= min_percent <= max_percent <= 100000):
+        raise ValueError("Invalid overbilling percentage range.")
+    sql = PERCENTAGE_PO_SQL if group_by == "po" else PERCENTAGE_SUPPLIER_SQL
+    return query(sql, {"po_number": "", "supplier": "", "min_percent": min_percent,
+                       "max_percent": max_percent, "include_max": int(include_max), "limit": limit})
 
 
 @tool

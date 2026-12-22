@@ -22,6 +22,16 @@ class ReadOnlyAnalyticsTests(unittest.TestCase):
         self.assertIn("WITH", validate_select(
             f"WITH ap AS (SELECT po_number FROM {AP}) SELECT po_number FROM ap"))
 
+    def test_allows_overbilling_percentage_arithmetic_and_case(self):
+        sample = (f"SELECT po_number, ROUND(100 * (invoice_value - po_total_value) / po_total_value, 2) AS pct "
+                  f"FROM {AP} WHERE po_total_value > 0 AND invoice_value > po_total_value "
+                  "AND 100 * (invoice_value - po_total_value) / po_total_value < 3 LIMIT 3")
+        self.assertEqual(validate_select(sample), sample)
+        grouped = (f"SELECT supplier_name, COUNT(DISTINCT po_number), "
+                   "CASE WHEN SUM(po_total_value) > 0 THEN SUM(invoice_value - po_total_value) END "
+                   f"FROM {AP} WHERE po_total_value > 0 OR invoice_value > 0 GROUP BY supplier_name")
+        self.assertEqual(validate_select(grouped), grouped)
+
     def test_blocks_writes_other_sources_and_unsafe_functions(self):
         blocked = [
             f"DELETE FROM {AP}",

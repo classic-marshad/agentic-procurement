@@ -57,6 +57,27 @@ ORDER BY recovery DESC, supplier_name
 LIMIT :limit
 """
 
+PERCENTAGE_PO_SQL = f"""
+SELECT po_number, supplier_name, overbilling_pct, net_potential_recovery_JOD,
+       po_total_value, invoice_value
+FROM ({_CASES}) AS cases
+WHERE overbilling_pct >= :min_percent
+  AND (overbilling_pct < :max_percent OR (:include_max = 1 AND overbilling_pct = :max_percent))
+ORDER BY net_potential_recovery_JOD DESC, po_number
+LIMIT :limit
+"""
+
+PERCENTAGE_SUPPLIER_SQL = f"""
+SELECT supplier_name, COUNT(DISTINCT po_number) AS orders,
+       ROUND(SUM(net_potential_recovery_JOD), 2) AS recovery_JOD
+FROM ({_CASES}) AS cases
+WHERE overbilling_pct >= :min_percent
+  AND (overbilling_pct < :max_percent OR (:include_max = 1 AND overbilling_pct = :max_percent))
+GROUP BY supplier_name
+ORDER BY recovery_JOD DESC, supplier_name
+LIMIT :limit
+"""
+
 DETAIL_SQL = f"""
 WITH cases AS ({_CASES}),
 lines AS (

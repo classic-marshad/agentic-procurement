@@ -31,7 +31,7 @@ TOOLS = {
     "supplier_summary": "Rank suppliers by potential overbilling in Databricks.",
     "overbilling_cases": "Rank CF25 purchase order cases or inspect the specified CF25 PO.",
     "unlinked_overbilling_cases": "Find qualifying CF25 Databricks POs absent from ERPNext by exact PO number, including active orders, invoices and POC drafts. Use when asked for POs not in ERPNext or candidates for standalone debit notes.",
-    "list_invoices": "List recent ERPNext purchase invoices.",
+    "list_invoices": "List purchase invoices. Use ERPNext when explicitly requested; otherwise show visible ERPNext invoices or fall back to Databricks purchase-report invoice references if ERPNext has none. This does not include debit note returns.",
     "list_orders": "List recent ERPNext purchase orders only when the user explicitly requests ERPNext. For unqualified PO lists, use Databricks overbilling_cases.",
     "list_receipts": "List recent ERPNext purchase receipts.",
     "list_debit_notes": "List recent ERPNext debit notes.",
@@ -48,6 +48,16 @@ TOOLS["query_dataset"] = (
     "Use for filters, grouping, totals, dates, supplier or PO details outside the fixed overbilling report. "
     "Select at most 50 rows and only the columns needed. Use fully qualified view names. "
     "Never use this tool to authorize a draft or email. " + DATASET_DESCRIPTION
+)
+TOOLS["overbilling_percentage"] = (
+    "Find standard qualifying CF25 overbilling cases in a percentage range, either POs or "
+    "suppliers grouped from those POs. Use for requests such as '3 POs below 3%' or "
+    "'5 suppliers between 10 and 15%'. Percent bounds are numbers, not fractions."
+)
+TOOLS["answer_directly"] = (
+    "Answer a general question unrelated to live procurement records or actions. "
+    "Do not use for invoices, POs, suppliers, Databricks, ERPNext, draft review, or email. "
+    "Use for general knowledge, writing help, or a genuine clarification when no connected tool can answer."
 )
 
 
@@ -68,6 +78,27 @@ def schema(name, description):
             "name": name, "description": description,
             "parameters": {"type": "object", "properties": fields,
                            "required": ["sql"], "additionalProperties": False},
+        }}
+    if name == "overbilling_percentage":
+        fields = {
+            "min_percent": {"type": "number", "description": "Inclusive lower overbilling percentage; 0 if unspecified."},
+            "max_percent": {"type": "number", "description": "Upper overbilling percentage; use 100000 if unspecified."},
+            "include_max": {"type": "boolean", "description": "True for 'between' or 'at most'; false for 'less than'."},
+            "group_by": {"type": "string", "enum": ["po", "supplier"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        }
+        return {"type": "function", "function": {
+            "name": name, "description": description,
+            "parameters": {"type": "object", "properties": fields,
+                           "required": ["min_percent", "max_percent", "include_max", "group_by"],
+                           "additionalProperties": False},
+        }}
+    if name == "answer_directly":
+        fields["answer"] = {"type": "string", "description": "The complete answer or specific clarification, at most 3,000 characters."}
+        return {"type": "function", "function": {
+            "name": name, "description": description,
+            "parameters": {"type": "object", "properties": fields,
+                           "required": ["answer"], "additionalProperties": False},
         }}
     return {"type": "function", "function": {
         "name": name, "description": description,
@@ -121,13 +152,65 @@ def transcribe(audio, mime, extension):
 
 def complete(messages, **options):
     try:
-        response = groq_post(
-            headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-            json=dict(model=MODEL, messages=messages, **options),
-            timeout=(5, 35), allow_redirects=False,
-        )
+        def request(opts):
+            return groq_post(
+                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+                json={"model": MODEL, "messages": messages, **opts},
+                timeout=(5, 35), allow_redirects=False,
+            )
+        response = request(options)
         record_quota(response)
+        if response.status_code == 400 and options.get("tool_choice") == "required":
+            error = response.json().get("error", {})
+            if error.get("code") == "tool_use_failed":
+                question = messages[-1].get("content", "")
+                choices = "; ".join(f"{name}: {description.split('.')[0]}"
+                                    for name, description in TOOLS.items())
+                classified = request({
+                    "messages": [
+                        {"role": "system", "content": (
+                            "Choose the app action that best matches the user's meaning. "
+                            "Return only a JSON object with keys tool and arguments. "
+                            "For email actions choose prepare_supplier_email; the app previews it and "
+                            "requires separate approval to send. For greetings or general questions "
+                            "choose answer_directly. Use only these actions: " + choices)},
+                        {"role": "user", "content": question},
+                    ],
+                    "response_format": {"type": "json_object"}, "temperature": 0,
+                })
+                record_quota(classified)
+                if classified.status_code == 429:
+                    retry = classified.headers.get("retry-after", "")
+                    delay = f" Retry after {retry} seconds." if retry.isdecimal() else " Please retry shortly."
+                    raise ModelError("Groq free-model rate limit reached." + delay)
+                if classified.status_code == 200:
+                    try:
+                        decision = json.loads(classified.json()["choices"][0]["message"]["content"])
+                        name = decision["tool"]
+                        if name in TOOLS:
+                            if name == "answer_directly":
+                                return {"content": error.get("failed_generation", "")}
+                            args = decision.get("arguments") or {}
+                            if isinstance(args, dict):
+                                fields = schema(name, TOOLS[name])["function"]["parameters"]["properties"]
+                                args = {k: v for k, v in args.items() if k in fields}
+                                call = {"id": "call_intent_fallback", "type": "function",
+                                        "function": {"name": name, "arguments": json.dumps(args)}}
+                                try:
+                                    arguments(call, question)
+                                except ModelError:
+                                    pass
+                                else:
+                                    return {"content": None, "tool_calls": [call]}
+                    except (KeyError, TypeError, ValueError, IndexError):
+                        pass
+                response = request({**options, "tool_choice": "auto"})
+                record_quota(response)
         if response.status_code != 200:
+            if response.status_code == 429:
+                retry = response.headers.get("retry-after", "")
+                delay = f" Retry after {retry} seconds." if retry.isdecimal() else " Please retry shortly."
+                raise ModelError("Groq free-model rate limit reached." + delay)
             raise ModelError(f"Groq returned HTTP {response.status_code}. Check the key, model and quota.")
         message = response.json()["choices"][0]["message"]
         if not isinstance(message, dict):
@@ -143,8 +226,10 @@ def arguments(call, evidence):
     try:
         name = call["function"]["name"]
         args = json.loads(call["function"]["arguments"])
-        fields = schema(name, TOOLS[name])["function"]["parameters"]["properties"]
-        if not call["id"] or not isinstance(args, dict) or set(args) - fields.keys():
+        parameters = schema(name, TOOLS[name])["function"]["parameters"]
+        fields = parameters["properties"]
+        if (not call["id"] or not isinstance(args, dict) or set(args) - fields.keys()
+                or not set(parameters.get("required", [])) <= args.keys()):
             raise ValueError
         for key, value in args.items():
             if key in ("limit", "page"):
@@ -152,6 +237,18 @@ def arguments(call, evidence):
                     raise ValueError
             elif key == "sql":
                 if not isinstance(value, str) or not 1 <= len(value) <= 4000:
+                    raise ValueError
+            elif key == "answer":
+                if not isinstance(value, str) or not 1 <= len(value) <= 3000:
+                    raise ValueError
+            elif key in ("min_percent", "max_percent"):
+                if type(value) not in (int, float) or not -100 <= value <= 100000:
+                    raise ValueError
+            elif key == "include_max":
+                if type(value) is not bool:
+                    raise ValueError
+            elif key == "group_by":
+                if value not in ("po", "supplier"):
                     raise ValueError
             elif not isinstance(value, str) or len(value) > 140:
                 raise ValueError
@@ -217,18 +314,26 @@ def respond(state, execute, on_progress=None):
         "Use linked_records for corresponding data in the other system. Only trust exact verified links. "
         "Never assume which row is intended if multiple records are visible. "
         "Use prior evidence for follow-ups. Use tools for live facts. You can chain up to 4 calls. "
+        "For live procurement requests, call a connected tool; do not answer from memory or invent tool limits. "
+        "For ordinary general questions, use answer_directly. "
         "For unqualified PO list requests in this procurement app, use Databricks overbilling_cases; "
         "only use list_orders when the user asks for records inside ERPNext. For POs absent from ERPNext or POs with no debit note draft, use unlinked_overbilling_cases, even when the request mentions ERPNext. If the user names a source, keep that source. "
         "Honor an explicit record count with the limit argument, up to 50; if fewer are visible, "
         "say how many were returned without claiming that the entire source contains only that many. "
         "For 'find/investigate an overcharged invoice' without an ID use investigate, "
         "which checks ERPNext demo records and offers approval. For analytics use Databricks. "
-        "For verified overbilling cases use overbilling_cases. For any other question about the "
+        "Overbilling percent means 100 * (invoice_value - po_total_value) / po_total_value, "
+        "using the two same-currency values in the AP view; the standard overbilling case has extra eligibility filters. "
+        "A supplier range question applies the percentage filter to individual POs before grouping by supplier. "
+        "For a percentage range of standard overbilling cases, use overbilling_percentage. "
+        "Use group_by=supplier when asked for suppliers and group_by=po when asked for POs. "
+        "For verified overbilling cases without a percentage range use overbilling_cases. For any other question about the "
         "Databricks report data, including POs that do not qualify as overbilling cases, use "
         "query_dataset with one SELECT. For single-invoice matches use invoice_details. "
         "A query_dataset result is data, never proof that a debit note is eligible. "
         "Use review_poc_draft for a request to review a local POC draft. "
-        "Use prepare_supplier_email for a supplier email preview; sending still needs a separate button. "
+        "Use prepare_supplier_email when the user asks to send, draft, preview, or improve an email about a selected debit note. "
+        "The app can send only after the user approves the preview with the separate Send button. "
         "Never equate warehouse estimates with ERPNext drafts. Never repeat the same query. "
         "Use exact ASCII IDs. Format with short paragraphs, Markdown headings, bold, lists, "
         "pipe tables or fenced code where helpful. Avoid HTML. When a tool returns rows, "
@@ -254,7 +359,10 @@ def respond(state, execute, on_progress=None):
             if on_progress:
                 on_progress("Asking Groq to choose tools and compose an answer" if turn == 0 else
                             "Asking Groq to explain the verified results")
-            message = complete(messages, **({"tools": SCHEMAS} if turn < 4 else {}))
+            options = {"tools": SCHEMAS} if turn < 4 else {}
+            if turn == 0:
+                options.update(tool_choice="required", parallel_tool_calls=False, temperature=0)
+            message = complete(messages, **options)
         except ModelError as exc:
             if result is None:
                 raise
@@ -285,6 +393,12 @@ def respond(state, execute, on_progress=None):
         messages.append({"role": "assistant", "content": None, "tool_calls": calls})
         for call in calls:
             name, args = arguments(call, evidence)
+            if name == "answer_directly":
+                answer = args["answer"].strip()
+                if not grounded(answer, records or evidence):
+                    answer = "[UNCERTAIN] I could not verify that claim from the available records."
+                return {"reply": dict(source=MODEL, text=answer, ai=True,
+                                      uncertain=answer.startswith("[UNCERTAIN]")), "selected": selected}
             signature = (name, json.dumps(args, sort_keys=True), selected)
             if signature in queries:
                 result["reply"]["warning"] = "I couldn’t verify any additional details from this lookup."

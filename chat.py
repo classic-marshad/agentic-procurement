@@ -18,7 +18,8 @@ from waitress import serve
 
 from app import agent, history, mapping
 from app.notifications import email
-from app.databricks.client import get_overbilling_cases, supplier_summary, invoice_details
+from app.databricks.client import (get_overbilling_cases, supplier_summary,
+                                   invoice_details, percentage_cases)
 from app.databricks.analytics import select_rows
 from app.erpnext.client import ERPNext
 from app.erpnext import poc
@@ -94,6 +95,29 @@ def recent(kind, prompt="", limit=None):
               for d in docs])}
 
 
+def warehouse_invoices(limit=20, erp_empty=False):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        return {"reply": agent.clarification("Choose 1 to 50 invoices for one request.")}
+    progress("Reading invoice references in the Databricks purchase report")
+    sql = ("SELECT DISTINCT po_number, invoice_number, supplier_name, invoice_date "
+           "FROM dbw_lakehouse_we_uat.platinum.vw_rpt_purchase_report "
+           "WHERE invoice_number IS NOT NULL AND TRIM(invoice_number) <> '' "
+           f"ORDER BY invoice_date DESC LIMIT {limit}")
+    columns, rows = select_rows(sql)
+    prefix = "ERPNext has no visible non-return purchase invoices. " if erp_empty else ""
+    return {"reply": dict(source="Databricks", selectable=True, poc=False,
+                          text=prefix + f"Showing {len(rows)} Databricks invoice references from the purchase report. "
+                          "These source rows are not ERPNext invoices or debit note drafts.",
+                          columns=["PO", "Invoice", "Supplier", "Invoice date"], rows=rows)}
+
+
+def invoice_list(source="", limit=None):
+    if source == "Databricks":
+        return warehouse_invoices(limit or 20)
+    erp = recent("Purchase Invoice", limit=limit)
+    return erp if source == "ERPNext" or erp["reply"]["rows"] else warehouse_invoices(limit or 20, erp_empty=True)
+
+
 def describe(doc):
     return (f"{doc['name']} · {doc.get('supplier_name') or doc['supplier']} · {doc.get('status', 'Submitted')}\n"
             f"{doc['currency']} {doc['grand_total']:,.2f}")
@@ -167,6 +191,7 @@ def model_tool(state, name, args, selected):
              "overbilling_cases": "Querying overbilling cases in Databricks",
              "unlinked_overbilling_cases": "Comparing Databricks POs with ERPNext",
              "invoice_details": "Reading invoice evidence in Databricks",
+             "overbilling_percentage": "Filtering verified overbilling cases by percentage",
              "query_dataset": "Running a read-only Databricks query",
              "investigate": "Investigating the ERPNext invoice",
              "propose": "Checking debit note eligibility in ERPNext",
@@ -176,9 +201,6 @@ def model_tool(state, name, args, selected):
     count = requested_count(state["question"])
     limit = count or args.get("limit")
     source = requested_source(state["question"])
-    if wants_unlinked_erpnext(state["question"]) and name in (
-            "overbilling_cases", "list_orders", "query_dataset", "unlinked_overbilling_cases"):
-        return unlinked_overbilling_cases(limit or 3)
     if name == "unlinked_overbilling_cases":
         return unlinked_overbilling_cases(limit or 3)
     if name == "prepare_supplier_email":
@@ -201,6 +223,27 @@ def model_tool(state, name, args, selected):
                                     "These are source records, not verified debit note eligibility.\n"
                                     f"SQL: {args['sql']}"),
                               columns=columns, rows=rows)}
+    if name == "overbilling_percentage":
+        rows = percentage_cases(args["min_percent"], args["max_percent"],
+                                args["include_max"], args["group_by"], limit or 5)
+        group = args["group_by"]
+        columns = (["PO number", "Supplier", "Overbilling %", "Potential recovery (JOD)",
+                    "PO value", "Invoice value"] if group == "po" else
+                   ["Supplier", "Qualifying POs", "Potential recovery (JOD)"])
+        keys = (["po_number", "supplier_name", "overbilling_pct", "net_potential_recovery_JOD",
+                 "po_total_value", "invoice_value"] if group == "po" else
+                ["supplier_name", "orders", "recovery_JOD"])
+        values = [[str(row.get(key, "")) for key in keys] for row in rows]
+        lower, upper = args["min_percent"], args["max_percent"]
+        upper_label = "at most" if args["include_max"] else "less than"
+        text = (f"Found {len(rows)} qualifying CF25 {'POs' if group == 'po' else 'suppliers'} "
+                f"with PO overbilling from {lower}% to {upper_label} {upper}%. "
+                "Calculated as (invoice value - PO value) / PO value × 100. "
+                "Supplier totals include only POs in this percentage range. "
+                "Potential recovery is unposted and subject to review.")
+        return {"selected": rows[0]["po_number"] if group == "po" and len(rows) == 1 else "",
+                "reply": dict(source="Databricks", text=text, columns=columns, rows=values,
+                              selectable=group == "po", poc=group == "po" and poc.enabled())}
     if name == "review_poc_draft":
         ref = args.get("document") or mapping.reference(state) or selected
         if not ref or not ref.startswith("CF25"):
@@ -214,10 +257,8 @@ def model_tool(state, name, args, selected):
     kinds = {"list_invoices": "Purchase Invoice", "list_orders": "Purchase Order",
              "list_receipts": "Purchase Receipt", "list_debit_notes": "Debit Note"}
     if name in kinds:
-        if name == "list_orders" and source != "ERPNext" and re.search(r"\b(?:POS?|PURCHASE ORDERS?)\b", state["question"], re.I):
-            return lookup("CASES", [], False, {"limit": limit} if limit else None)
-        if name == "list_invoices" and source == "Databricks":
-            return warehouse_details("", limit=limit or 20)
+        if name == "list_invoices":
+            return invoice_list(source, limit)
         return recent(kinds[name], limit=limit)
     if name == "draft_totals":
         totals = {}
@@ -233,8 +274,6 @@ def model_tool(state, name, args, selected):
                       state["question"].upper())
     ref = args.get("document") or (refs[0] if len(refs) == 1 else "")
     if name == "overbilling_cases":
-        if source == "ERPNext" and not ref:
-            return recent("Purchase Order", limit=limit)
         filters = {k: v for k, v in args.items() if k not in ("document", "page")}
         if args.get("page"):
             page_size = count or args.get("limit") or 20
@@ -390,7 +429,7 @@ def list_request(question):
         return lookup("CASES", [], False, {"limit": count} if count else
                       {"offset_rows": 0, "limit": 21})
     if re.search(r"\bINVOICES?\b", q):
-        return warehouse_details("", limit=count or 20) if source == "Databricks" else recent("Purchase Invoice", limit=count)
+        return invoice_list(source, count)
     if re.search(r"\bDEBIT NOTES?\b", q):
         if source == "Databricks":
             return {"reply": agent.clarification("Databricks has adjustment amounts, not ERPNext debit note documents. Ask for ERPNext debit notes or Databricks overbilling cases.")}
@@ -449,19 +488,19 @@ def route(state):
     if poc_review:
         progress("Checking the selected POC draft in Databricks and ERPNext")
         return poc.proposal(ERPNext(), poc_review[1].upper())
-    if wants_unlinked_erpnext(state["question"]):
-        return unlinked_overbilling_cases(requested_count(state["question"]) or 10)
     if agent.enabled():
         return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
                              on_progress=progress)
     q = state["question"].upper()
+    if wants_unlinked_erpnext(state["question"]):
+        return unlinked_overbilling_cases(requested_count(state["question"]) or 10)
     if email_intent(q):
         return supplier_email(state)
     direct = {"LIST INVOICES": "Purchase Invoice", "SHOW INVOICES": "Purchase Invoice",
               "SHOW RECEIPTS": "Purchase Receipt",
               "LIST DEBIT NOTES": "Debit Note"}
     if q in direct:
-        return recent(direct[q])
+        return invoice_list() if direct[q] == "Purchase Invoice" else recent(direct[q])
     if q == "FIND SINGLE-INVOICE DATABRICKS MATCHES":
         return warehouse_details("")
     ref = mapping.reference(state)
@@ -1027,7 +1066,7 @@ def chat():
                     reply["warning"] = "This exchange could not be saved locally."
             return reply
     except agent.ModelError as exc:
-        return {"source": "Groq", "text": str(exc) + " No draft created."}
+        return {"source": "Groq", "text": str(exc)}
     except (RuntimeError, ValueError) as exc:
         if str(exc) == "ERPNext GET failed (HTTP 404)" and "decision" not in body:
             return dict(source="ERPNext", **agent.clarification(

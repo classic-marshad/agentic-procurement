@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from chat import model_tool, route, unlinked_overbilling_cases, wants_unlinked_erpnext
+from chat import model_tool, route, unlinked_overbilling_cases
 
 
 def row(po):
@@ -12,23 +12,7 @@ def row(po):
 
 
 class UnlinkedCandidateTests(unittest.TestCase):
-    def test_negated_erpnext_request_overrides_wrong_model_tool(self):
-        question = "show any 3 pos that are not in erpnext, so I need to create a draft for them"
-        self.assertTrue(wants_unlinked_erpnext(question))
-        for chosen in ("list_orders", "overbilling_cases", "query_dataset"):
-            with self.subTest(chosen=chosen), patch("chat.unlinked_overbilling_cases", return_value={"reply": {"rows": []}}) as lookup:
-                model_tool({"question": question}, chosen, {}, "")
-                lookup.assert_called_once_with(3)
-
-    def test_no_debit_note_draft_request_uses_verified_candidates(self):
-        question = "I want 4 POs with no debit note draft"
-        self.assertTrue(wants_unlinked_erpnext(question))
-        for chosen in ("list_orders", "overbilling_cases", "query_dataset"):
-            with self.subTest(chosen=chosen), patch("chat.unlinked_overbilling_cases", return_value={"reply": {"rows": []}}) as lookup:
-                model_tool({"question": question}, chosen, {}, "")
-                lookup.assert_called_once_with(4)
-
-    def test_no_debit_note_created_phrasings_route_to_cross_system_comparison(self):
+    def test_model_selected_comparison_preserves_requested_limit(self):
         questions = (
             "I want to see debit note not created PO",
             "Show POs with no debit note draft",
@@ -36,16 +20,19 @@ class UnlinkedCandidateTests(unittest.TestCase):
             "Which Databricks POs have no debit note in ERPNext?",
             "Show POs not in ERPNext",
         )
-        with patch("chat.agent.enabled", return_value=True), \
-             patch("chat.agent.respond", side_effect=AssertionError("Groq must not choose this lookup")), \
-             patch("chat.unlinked_overbilling_cases", return_value={"reply": {"source": "Databricks + ERPNext", "rows": []}}) as lookup:
+        with patch("chat.unlinked_overbilling_cases", return_value={"reply": {"source": "Databricks + ERPNext", "rows": []}}) as lookup:
             for question in questions:
                 with self.subTest(question=question):
-                    self.assertTrue(wants_unlinked_erpnext(question))
-                    route({"question": question})
-                    self.assertEqual(lookup.call_args.args[0], 4 if "4 purchase" in question else 10)
-        self.assertFalse(wants_unlinked_erpnext("Show ERPNext POs with no debit note"))
-        self.assertFalse(wants_unlinked_erpnext("Show created debit notes"))
+                    model_tool({"question": question}, "unlinked_overbilling_cases", {}, "")
+                    self.assertEqual(lookup.call_args.args[0], 4 if "4 purchase" in question else 3)
+
+    def test_enabled_route_defers_natural_language_to_model(self):
+        with patch("chat.agent.enabled", return_value=True), \
+             patch("chat.agent.respond", return_value={"reply": {"text": "ok"}}) as respond, \
+             patch("chat.unlinked_overbilling_cases") as lookup:
+            route({"question": "Which warehouse orders lack an accounting draft?"})
+        respond.assert_called_once()
+        lookup.assert_not_called()
 
     def test_skips_exact_po_invoice_and_existing_poc_and_paginates(self):
         batches = [[row(f"CF25/PO{i}") for i in range(25)], [row("CF25/PO25"), row("CF25/PO26")]]
