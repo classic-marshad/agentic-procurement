@@ -2,6 +2,8 @@
 
 For the complete business and technical explanation, see the [Procurement AI: Complete Project Guide](PROJECT_GUIDE.md).
 
+For the end-to-end implementation architecture, see the [detailed Markdown document](docs/PROJECT_ARCHITECTURE.md) or the [PDF edition](docs/PROJECT_ARCHITECTURE.pdf).
+
 ## 1. Getting Started
 
 Run the following command from the project root:
