@@ -4,6 +4,8 @@ For the complete business and technical explanation, see the [Procurement AI: Co
 
 For the end-to-end implementation architecture, see the [detailed Markdown document](docs/PROJECT_ARCHITECTURE.md) or the [PDF edition](docs/PROJECT_ARCHITECTURE.pdf).
 
+To change SQL queries, business rules, routing, or integration settings, use the [POC change guide](docs/CHANGE_GUIDE.md).
+
 ## 1. Getting Started
 
 Run the following command from the project root:
