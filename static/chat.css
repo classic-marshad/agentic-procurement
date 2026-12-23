@@ -167,6 +167,7 @@ body.sidebar-collapsed .sidebar{width:0;padding-inline:0;border-right:0}
 .tw{margin:10px 0;border:1px solid var(--line);border-radius:14px;overflow:auto;background:var(--card)}
 table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px;font-variant-numeric:tabular-nums}
 th{padding:10px 14px;text-align:left;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);background:color-mix(in srgb,var(--ink) 4%,var(--card));position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line)}
+.grid th.field-name{text-transform:none;letter-spacing:normal}
 td{padding:11px 14px;border-top:1px solid var(--line);white-space:nowrap}
 tr:hover td{background:color-mix(in srgb,var(--acc) 5%,transparent)}
 td.n,th.n{text-align:right}

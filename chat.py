@@ -486,18 +486,17 @@ def unlinked_overbilling_cases(limit=3, *, po_number=None, supplier="", skip=0):
                                 f"with no exact active ERPNext PO, linked invoice or POC draft "
                                 f"among {checked} candidates checked. Review each PO before creating "
                                 "a draft; email needs separate approval. No draft or email was created."),
-                          columns=["PO", "Net potential JOD", "Supplier", "Buyer", "PO qty",
-                                   "PO value (source)", "PO value JOD", "GRN qty",
-                                   "Invoice value (source)", "Invoice value JOD", "Invoice qty",
-                                   "Invoice minus PO (source)", "Overbilling % of PO JOD",
-                                   "AP value JOD", "Paid value JOD", "Overbilled JOD",
-                                   "Already raised JOD", "Balance payable JOD"],
-                          rows=[[r["po_number"], f"{r['net_potential_recovery_JOD']:,.2f}",
-                                 *[str(r.get(k, "")) for k in ("supplier_name", "buyer_name", "po_total_qty",
-                                    "po_total_value", "po_total_value_JOD", "grn_qty", "invoice_value",
-                                    "invoice_value_JOD", "invoice_quantity", "overbilled_value",
-                                    "overbilling_pct", "AP_Value_JOD", "paid_value_JOD", "overbilled_JOD",
-                                    "debit_note_already_raised_JOD", "balance_payable_JOD")]] for r in found])}
+                          columns=["po_number", "supplier_name", "buyer_name", "po_total_qty",
+                                   "po_total_value_JOD", "invoice_value_JOD", "AP_Value_JOD",
+                                   "paid_value_JOD", "overbilled_JOD",
+                                   "debit_note_already_raised_JOD", "net_potential_recovery_JOD",
+                                   "balance_payable_JOD"],
+                          rows=[[str(r.get(k, "")) for k in (
+                              "po_number", "supplier_name", "buyer_name", "po_total_qty",
+                              "po_total_value_JOD", "invoice_value_JOD", "AP_Value_JOD",
+                              "paid_value_JOD", "overbilled_JOD",
+                              "debit_note_already_raised_JOD", "net_potential_recovery_JOD",
+                              "balance_payable_JOD")] for r in found])}
 
 
 def list_request(question):

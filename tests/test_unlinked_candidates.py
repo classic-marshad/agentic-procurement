@@ -54,6 +54,12 @@ class UnlinkedCandidateTests(unittest.TestCase):
             result = unlinked_overbilling_cases(3, skip=20)
         self.assertEqual([item[0] for item in result["reply"]["rows"]],
                          ["CF25/PO20", "CF25/PO21", "CF25/PO22"])
+        self.assertEqual(result["reply"]["columns"], [
+            "po_number", "supplier_name", "buyer_name", "po_total_qty",
+            "po_total_value_JOD", "invoice_value_JOD", "AP_Value_JOD",
+            "paid_value_JOD", "overbilled_JOD", "debit_note_already_raised_JOD",
+            "net_potential_recovery_JOD", "balance_payable_JOD"])
+        self.assertTrue(all(len(item) == 12 for item in result["reply"]["rows"]))
 
     def test_model_cannot_read_erp_orders_for_unqualified_po_question(self):
         with patch("chat.unlinked_overbilling_cases", return_value={"reply": {"rows": []}}) as candidates, \

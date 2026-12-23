@@ -202,8 +202,13 @@ function activityText(value){
   if(/asking Groq|choose tools|compose an answer/i.test(step))return 'Preparing your answer'
   return businessText(step)
 }
+const OVERBILLING_COLUMNS=['po_number','supplier_name','buyer_name','po_total_qty',
+  'po_total_value_JOD','invoice_value_JOD','AP_Value_JOD','paid_value_JOD',
+  'overbilled_JOD','debit_note_already_raised_JOD','net_potential_recovery_JOD',
+  'balance_payable_JOD']
 function businessColumn(value){
   const label=String(value ?? '')
+  if(OVERBILLING_COLUMNS.includes(label))return label
   if(/^vw_|^dbw_/i.test(label))return 'Purchasing record'
   return businessText(label.replaceAll('_',' '))
 }
@@ -421,7 +426,21 @@ function settle(r,unsure){
   UI.setState('success')
   setTimeout(()=>{if(!busy)UI.setState('idle')},2400)
 }
+function currentOverbillingColumns(r){
+  if(r.columns?.length===18 && r.columns[0]==='PO' &&
+     r.columns[1]==='Net potential JOD' && r.columns[5]==='PO value (source)'){
+    const positions=[0,2,3,4,6,9,13,14,15,16,1,17]
+    return {...r,columns:OVERBILLING_COLUMNS,
+      rows:r.rows?.map(row=>positions.map(i=>row[i]))}
+  }
+  if(r.columns?.length===12 && r.columns[0]==='PO' &&
+     r.columns[1]==='Supplier' && r.columns[10]==='Net potential JOD'){
+    return {...r,columns:OVERBILLING_COLUMNS}
+  }
+  return r
+}
 function show(box,r,archived=false,trace=null){
+  r=currentOverbillingColumns(r)
   // history.js may hand us an old-style <article>; turn it into the new message layout
   if(box.tagName==='ARTICLE'){
     box.className='m-agent'
@@ -434,7 +453,7 @@ function show(box,r,archived=false,trace=null){
   box.closest('.m-agent')?.classList.toggle('uncertain',Boolean(unsure))
   const who=add(box,'div','','who')
   add(who,'b','Agent')
-  const meta=[r.error?'Request interrupted':unsure?'Limited information':'Your procurement assistant',
+  const meta=[r.error?'Request interrupted':unsure?'Limited information':'',
               r.elapsed?r.elapsed+' s':''].filter(Boolean)
   add(who,'small',meta.join(' · '))
   if(trace?.length>1){
@@ -458,7 +477,10 @@ function show(box,r,archived=false,trace=null){
   if(r.rows?.length){
     const table=add(add(box,'div','','grid'),'table')
     const head=add(table,'tr')
-    r.columns.forEach(c=>add(head,'th',businessColumn(c)))
+    r.columns.forEach(c=>{
+      const cell=add(head,'th',businessColumn(c))
+      if(OVERBILLING_COLUMNS.includes(c))cell.classList.add('field-name')
+    })
     for(const row of r.rows){
       const tr=add(table,'tr')
       row.forEach((value,i)=>{
@@ -590,10 +612,10 @@ function show(box,r,archived=false,trace=null){
         file.onclick=()=>viewPdfAttachment(r.email_id,file)
       }
       if(r.mail_provider==='Outlook')add(preview,'small','Microsoft may ask you to sign in with the test address. Only that mailbox will receive the message.')
-      UI.showBar('Send the internal test email? Nothing goes to the supplier.',
-        'Send internal test email','Discard email',
+      UI.showBar('Send the mail? Nothing goes to the supplier.',
+        'Send mail','Discard email',
         ()=>send({decision:'approve',email_id:r.email_id,
-          subject:subjectInput.value,body:bodyInput.value},'Send internal test email'),
+          subject:subjectInput.value,body:bodyInput.value},'Send mail'),
         ()=>send({decision:'reject',email_id:r.email_id},'Discard email'))
     }
   }
