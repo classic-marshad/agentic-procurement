@@ -46,13 +46,38 @@ def reconcile(api, store, po):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['inspect', 'reconcile', 'process', 'pdf',
-                                           'email-preview', 'email-send', 'email-status'])
-    parser.add_argument('po')
+                                           'email-preview', 'email-send', 'email-status',
+                                           'batch-plan', 'batch-inspect'])
+    parser.add_argument('po', nargs='?', help='PO reference, or batch ID for batch-inspect.')
+    parser.add_argument('--limit', type=int, default=None, help='Maximum planned POs (1-20).')
+    parser.add_argument('--max-total-jod', help='Required positive JOD cap for batch-plan.')
+    parser.add_argument('--scan-limit', type=int, default=None, help='Maximum warehouse rows to scan (up to 150).')
     parser.add_argument('--confirm', help='Repeat the exact PO to authorize processing or email sending.')
     parser.add_argument('--approval', help='Email preview approval token.')
     parser.add_argument('--workers-stopped', action='store_true')
     args = parser.parse_args()
-    if not re.fullmatch(r'CF25[\w/-]{1,90}', args.po):
+    if args.action in ('batch-plan', 'batch-inspect'):
+        from app.ledgermind import batches
+        if args.action == 'batch-plan' and (args.po is not None or args.max_total_jod is None):
+            parser.error('batch-plan takes no PO and requires --max-total-jod.')
+        if args.action == 'batch-inspect' and not args.po:
+            parser.error('batch-inspect requires a batch ID.')
+        if args.action == 'batch-inspect' and any(v is not None for v in (args.limit, args.max_total_jod, args.scan_limit)):
+            parser.error('Batch planning options are only for batch-plan.')
+        try:
+            plans = batches.BatchPlans()
+            result = (batches.plan_batch(ERPNext(), Operations(), plans,
+                                        limit=args.limit if args.limit is not None else 5,
+                                        max_total_jod=args.max_total_jod,
+                                        scan_limit=args.scan_limit if args.scan_limit is not None else 50)
+                      if args.action == 'batch-plan' else plans.get(args.po))
+        except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
+            parser.exit(1, f'Batch action failed: {exc}\nNo ERPNext records or emails were created by planning.\n')
+        print(json.dumps(result, indent=2, default=str))
+        return
+    if any(v is not None for v in (args.limit, args.max_total_jod, args.scan_limit)):
+        parser.error('Batch planning options are only for batch-plan.')
+    if not args.po or not re.fullmatch(r'CF25[\w/-]{1,90}', args.po):
         parser.error('Invalid PO reference.')
     if args.action in ('process', 'email-send') and args.confirm != args.po:
         parser.error('Explicit PO confirmation required.')
