@@ -44,7 +44,7 @@ def reconcile(api, store, po):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['inspect', 'reconcile', 'process'])
+    parser.add_argument('action', choices=['inspect', 'reconcile', 'process', 'pdf'])
     parser.add_argument('po')
     parser.add_argument('--confirm', help='Repeat the exact PO to authorize processing.')
     parser.add_argument('--workers-stopped', action='store_true')
@@ -60,6 +60,12 @@ def main():
         result = store.get(args.po)
     elif args.action == 'reconcile':
         result = reconcile(ERPNext(), store, args.po)
+    elif args.action == 'pdf':
+        from app.ledgermind.documents import generate_pdf
+        try:
+            result = generate_pdf(ERPNext(), store, args.po)
+        except (ValueError, RuntimeError, OSError, KeyError) as exc:
+            parser.exit(1, f'PDF export blocked: {exc}\n')
     else:
         result = process(ERPNext(), store, args.po, authorized=True)
     print(json.dumps(result, indent=2, default=str))
