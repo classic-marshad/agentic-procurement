@@ -47,7 +47,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['inspect', 'reconcile', 'process', 'pdf',
                                            'email-preview', 'email-send', 'email-status',
-                                           'batch-plan', 'batch-inspect', 'batch-review', 'batch-execute', 'batch-status'])
+                                           'batch-plan', 'batch-inspect', 'batch-review', 'batch-execute', 'batch-status',
+                                           'batch-report', 'batch-email-preview', 'batch-email-send', 'batch-email-status', 'batch-email-diagnose',
+                                           'batch-email-recovery-preview', 'batch-email-recovery-send',
+                                           'batch-email-recovery-status'])
     parser.add_argument('po', nargs='?', help='PO reference, or batch ID for batch actions.')
     parser.add_argument('--limit', type=int, default=None, help='Maximum planned POs (1-20).')
     parser.add_argument('--max-total-jod', help='Required positive JOD cap for batch-plan.')
@@ -55,7 +58,81 @@ def main():
     parser.add_argument('--confirm', help='Repeat the exact PO or batch ID to authorize a write.')
     parser.add_argument('--approval', help='Email or batch review approval token.')
     parser.add_argument('--workers-stopped', action='store_true')
+    parser.add_argument('--supplier-id', help='Exact supplier ID for batch notification actions.')
+    parser.add_argument('--mailbox-checked', action='store_true',
+                        help='Confirm original email not found in internal mailbox, Sent Items and Junk.')
+    parser.add_argument('--accept-duplicate-risk', action='store_true',
+                        help='Accept residual duplicate risk for one manual internal test recovery.')
     args = parser.parse_args()
+    if args.action in ('batch-email-recovery-preview', 'batch-email-recovery-send', 'batch-email-recovery-status'):
+        from app.ledgermind import batches, execution, batch_email_recovery as recovery
+        if not args.po or not re.fullmatch(r'[a-f0-9]{32}', args.po) or not args.supplier_id:
+            parser.error('Exact batch ID and --supplier-id required.')
+        if any(v is not None for v in (args.limit, args.max_total_jod, args.scan_limit)):
+            parser.error('Batch planning options are only for batch-plan.')
+        if args.action != 'batch-email-recovery-status':
+            if args.confirm != args.po or not args.mailbox_checked or not args.accept_duplicate_risk:
+                parser.error('Exact batch confirmation, --mailbox-checked and --accept-duplicate-risk required.')
+        if args.action == 'batch-email-recovery-send' and not args.approval:
+            parser.error('Current recovery approval token required.')
+        try:
+            mail = recovery.RecoveryEmails()
+            if args.action == 'batch-email-recovery-status':
+                result = recovery.status(mail, args.po, args.supplier_id)
+            else:
+                operation, plans, runs = Operations(), batches.BatchPlans(), execution.BatchRuns()
+                kwargs = dict(authorized=True, mailbox_checked=args.mailbox_checked,
+                              accept_duplicate_risk=args.accept_duplicate_risk)
+                if args.action == 'batch-email-recovery-preview':
+                    result = recovery.prepare(ERPNext(), operation, plans, runs, mail,
+                                              args.po, args.supplier_id, **kwargs)
+                else:
+                    result = recovery.send(ERPNext(), operation, plans, runs, mail, args.po,
+                                           args.supplier_id, approval=args.approval, **kwargs)
+        except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
+            parser.exit(1, f'Batch recovery action failed: {exc}\nInspect recovery status and Sent Items; do not replay.\n')
+        print(json.dumps(result, indent=2, default=str))
+        if args.action == 'batch-email-recovery-send' and result['status'] != 'Accepted':
+            raise SystemExit(1)
+        return
+    if args.mailbox_checked or args.accept_duplicate_risk:
+        parser.error('These acknowledgements are only for manual batch email recovery.')
+    if args.action in ('batch-report', 'batch-email-preview', 'batch-email-send', 'batch-email-status', 'batch-email-diagnose'):
+        from app.ledgermind import batches, execution, batch_notifications as bn
+        if not args.po or not re.fullmatch(r'[a-f0-9]{32}', args.po):
+            parser.error('A valid batch ID is required.')
+        if any(v is not None for v in (args.limit, args.max_total_jod, args.scan_limit)):
+            parser.error('Batch planning options are only for batch-plan.')
+        if args.action in ('batch-email-preview', 'batch-email-send', 'batch-email-diagnose') and not args.supplier_id:
+            parser.error('Exact --supplier-id is required for a supplier-group email.')
+        if args.action == 'batch-report' and args.supplier_id is not None:
+            parser.error('batch-report includes all suppliers.')
+        if args.action == 'batch-email-send' and (args.confirm != args.po or not args.approval):
+            parser.error('Exact batch ID confirmation and current group approval token required.')
+        try:
+            if args.action == 'batch-email-status':
+                result = bn.status(bn.BatchEmails(), args.po, args.supplier_id)
+            elif args.action == 'batch-email-diagnose':
+                result = bn.diagnose_email(bn.BatchEmails(), args.po, args.supplier_id)
+            else:
+                operations, plans, runs = Operations(), batches.BatchPlans(), execution.BatchRuns()
+                if args.action == 'batch-report':
+                    result = bn.report(operations, plans, runs, args.po)
+                elif args.action == 'batch-email-preview':
+                    result = bn.prepare_email(ERPNext(), operations, plans, runs, bn.BatchEmails(),
+                                              args.po, args.supplier_id)
+                else:
+                    result = bn.send_email(ERPNext(), operations, plans, runs, bn.BatchEmails(),
+                                           args.po, args.supplier_id, approval=args.approval, authorized=True)
+        except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
+            parser.exit(1, f'Batch notification action failed: {exc}\nInspect batch-email-status and Sent Items before any further action.\n')
+        print(json.dumps(result, indent=2, default=str))
+        if (args.action == 'batch-email-send' and result['status'] != 'Accepted') or (
+                args.action == 'batch-email-diagnose' and result['status'] != 'Validated'):
+            raise SystemExit(1)
+        return
+    if args.supplier_id is not None:
+        parser.error('--supplier-id is only for batch email actions.')
     if args.action in ('batch-review', 'batch-execute', 'batch-status'):
         from app.ledgermind import batches, execution
         if not args.po or not re.fullmatch(r'[a-f0-9]{32}', args.po):

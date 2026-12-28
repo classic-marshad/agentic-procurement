@@ -129,6 +129,9 @@ def status(store, po):
     result.update(recipient=preview['configuration']['address'], provider=preview['configuration']['provider'],
                   subject=preview['subject'], attachment=preview['attachment'],
                   attachment_sha256=preview['attachment_sha256'])
+    if preview.get('batch_id'):
+        result.update(batch_id=preview['batch_id'], supplier_id=preview['supplier_id'],
+                      mode='Supplier-group batch email')
     if row['status'] == 'Preview':
         result['expired'] = row['expires'] <= time()
     if row['status'] == 'Accepted':
@@ -195,7 +198,7 @@ def send_email(api, operations, mail, po, *, approval, authorized=False, directo
         if provider != configuration['provider']:
             raise RuntimeError('Unexpected provider result.')
     except Exception as exc:
-        mail.finish(po, approval, 'Unconfirmed', error=type(exc).__name__ + ': check the test mailbox before any further action.')
+        mail.finish(po, approval, 'Unconfirmed', error=email.failure_reason(exc))
     else:
         mail.finish(po, approval, 'Accepted')
     return status(mail, po)
