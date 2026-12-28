@@ -22,7 +22,7 @@ WITH base AS (
       AND po_total_value > 0
       AND po_total_qty = grn_qty
       AND grn_qty = invoice_quantity
-      AND (:po_number IS NULL OR po_number = :po_number)
+      AND (NULLIF(TRIM(:po_number), '') IS NULL OR po_number = :po_number)
       AND contains(lower(supplier_name), lower(:supplier))
 )
 SELECT
@@ -101,7 +101,7 @@ SELECT c.po_number, c.supplier_name, p.invoice_number, p.grn_number, p.article_c
        c.overbilled_value, c.debit_note_already_raised_JOD, c.net_potential_recovery_JOD
 FROM cases c LEFT JOIN lines p ON c.po_number = p.po_number
 WHERE :invoice = '' OR p.invoice_number = :invoice
-QUALIFY (:po_number IS NOT NULL OR :invoice <> '' OR
+QUALIFY (NULLIF(TRIM(:po_number), '') IS NOT NULL OR :invoice <> '' OR
          (derived_invoice_rate > po_unit_value AND debit_note_already_raised_JOD = 0
           AND count(*) OVER (PARTITION BY c.po_number) = 1))
 ORDER BY c.net_potential_recovery_JOD DESC
