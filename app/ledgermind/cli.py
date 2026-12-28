@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+import sqlite3
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -44,17 +45,38 @@ def reconcile(api, store, po):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['inspect', 'reconcile', 'process', 'pdf'])
+    parser.add_argument('action', choices=['inspect', 'reconcile', 'process', 'pdf',
+                                           'email-preview', 'email-send', 'email-status'])
     parser.add_argument('po')
-    parser.add_argument('--confirm', help='Repeat the exact PO to authorize processing.')
+    parser.add_argument('--confirm', help='Repeat the exact PO to authorize processing or email sending.')
+    parser.add_argument('--approval', help='Email preview approval token.')
     parser.add_argument('--workers-stopped', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'CF25[\w/-]{1,90}', args.po):
         parser.error('Invalid PO reference.')
-    if args.action == 'process' and args.confirm != args.po:
+    if args.action in ('process', 'email-send') and args.confirm != args.po:
         parser.error('Explicit PO confirmation required.')
     if args.action == 'reconcile' and not args.workers_stopped:
         parser.error('Stop all processing workers before reconciliation.')
+    if args.action.startswith('email-'):
+        from app.ledgermind import notifications
+        try:
+            mail = notifications.EmailOperations()
+            if args.action == 'email-status':
+                result = notifications.status(mail, args.po)
+            elif args.action == 'email-preview':
+                result = notifications.prepare_email(ERPNext(), Operations(), mail, args.po)
+            else:
+                result = notifications.send_email(ERPNext(), Operations(), mail, args.po,
+                                                  approval=args.approval, authorized=True)
+        except sqlite3.Error:
+            parser.exit(1, 'Local email database error. Inspect email-status and Sent Items; do not resend.\n')
+        except (ValueError, RuntimeError, OSError, KeyError) as exc:
+            parser.exit(1, f'Email action failed: {exc}\nCheck email-status before any further action.\n')
+        print(json.dumps(result, indent=2, default=str))
+        if args.action == 'email-send' and result['status'] != 'Accepted':
+            raise SystemExit(1)
+        return
     store = Operations()
     if args.action == 'inspect':
         result = store.get(args.po)

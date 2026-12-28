@@ -75,7 +75,8 @@ def _context(store, po):
     return name, case, cfg, supplier
 
 
-def _verified_document(api, store, po):
+def verified_document(api, store, po):
+    """Return the independently verified ERPNext document and saved context."""
     parsed = urlsplit(api.base)
     if parsed.scheme not in ('http', 'https') or parsed.hostname not in ('localhost', '127.0.0.1', '::1'):
         raise ValueError('PDF export is limited to the local ERPNext POC.')
@@ -180,7 +181,12 @@ def generate_pdf(api, store, po, *, directory=OUTPUT_DIRECTORY):
     are replaced only after successful verification and rendering. A blocked
     export does not modify an earlier artifact; it is not a fresh verification.
     """
-    doc, case, cfg = _verified_document(api, store, po)
+    doc, case, cfg = verified_document(api, store, po)
+    return write_summary(doc, case, cfg, directory=directory)
+
+
+def write_summary(doc, case, cfg, *, directory=OUTPUT_DIRECTORY):
+    """Save a summary from the snapshot returned by verified_document."""
     content = _render(doc, case, cfg)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -194,5 +200,5 @@ def generate_pdf(api, store, po, *, directory=OUTPUT_DIRECTORY):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return dict(po=po, reference=doc['name'], status='Submitted',
+    return dict(po=case['po'], reference=doc['name'], status='Submitted',
                 amount=str(case['amount']), currency='JOD', pdf=str(destination.resolve()))
