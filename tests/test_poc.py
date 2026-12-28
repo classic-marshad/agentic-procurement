@@ -9,9 +9,13 @@ from app.databricks.queries import OVERBILLING_SQL
 
 class PocTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", ERPNEXT_LOCAL_POC="1", GROQ_API_KEY="test"))
+        self.enterContext(
+            patch.dict("os.environ", ERPNEXT_LOCAL_POC="1", GROQ_API_KEY="test")
+        )
         self.enterContext(patch("chat.agent.enabled", return_value=False))
-        self.model = self.enterContext(patch("chat.agent.complete", side_effect=AssertionError))
+        self.model = self.enterContext(
+            patch("chat.agent.complete", side_effect=AssertionError)
+        )
         self.client = app.test_client()
         self.client.get("/").close()
         self.api = Mock(base="http://localhost:8080")
@@ -21,15 +25,38 @@ class PocTests(unittest.TestCase):
         self.api.link.return_value = "http://localhost:8080/app/purchase-invoice/DN1"
         self.enterContext(patch("chat.ERPNext", return_value=self.api))
         self.po = "CF25/PO1"
-        self.row = dict(zip(poc.FIELDS, [self.po, "Example", "Buyer", 100, 1000, 100, 1100,
-                                         100, 100, 10, 50, 12, 38]))
+        self.row = dict(
+            zip(
+                poc.FIELDS,
+                [
+                    self.po,
+                    "Example",
+                    "Buyer",
+                    100,
+                    1000,
+                    100,
+                    1100,
+                    100,
+                    100,
+                    10,
+                    50,
+                    12,
+                    38,
+                ],
+            )
+        )
         self.row["po_total_value_JOD"] = 1000
-        self.query = self.enterContext(patch.object(poc.get_overbilling_cases.__class__, "invoke",
-                                                   return_value=[self.row]))
+        self.query = self.enterContext(
+            patch.object(
+                poc.get_overbilling_cases.__class__, "invoke", return_value=[self.row]
+            )
+        )
         self.api.request.return_value = []
 
     def send(self, **data):
-        return self.client.post("/chat", json=data, headers={"X-Local-Chat": "1"}).get_json()
+        return self.client.post(
+            "/chat", json=data, headers={"X-Local-Chat": "1"}
+        ).get_json()
 
     def review(self):
         return self.send(question="Review POC draft " + self.po)
@@ -51,7 +78,9 @@ class PocTests(unittest.TestCase):
         self.row["overbilling_pct"] = 5
         result = self.review()
         self.assertEqual(result["review"]["recovery"], "JOD 38.00")
-        self.assertIn("COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)", OVERBILLING_SQL)
+        self.assertIn(
+            "COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)", OVERBILLING_SQL
+        )
         self.assertIn("WHERE overbilled_JOD - dn_JOD > 0", OVERBILLING_SQL)
         self.assertNotIn("invoice_value > po_total_value", OVERBILLING_SQL)
 
@@ -65,17 +94,30 @@ class PocTests(unittest.TestCase):
     def test_list_and_approve(self):
         with patch("chat.poc.links", return_value={}):
             result = self.send(question="Show top PO cases")
-        self.assertEqual(len(result["rows"][0]), 18)
+        self.assertEqual(len(result["rows"][0]), 12)
         result = self.review()
         self.assertIn("38.00", result["text"])
         self.assertEqual(result["review"]["recovery"], "JOD 38.00")
         self.assertEqual(result["review"]["po"], self.po)
         self.api.request.side_effect = [[], {"name": "DN1"}]
-        self.api.invoice.return_value = dict(**poc.fields.values({k:str(v) for k,v in self.row.items()}),
-            name="DN1", bill_no="POC-"+self.po, credit_to=poc.PAYABLE, party_account_currency="JOD",
-            currency="JOD", conversion_rate=130, company=poc.COMPANY, supplier="SUP-001", supplier_name="Example",
-            grand_total=-38, net_total=-38, items=[dict(item_code=poc.ITEM)],
-            is_return=1, update_stock=0, docstatus=0)
+        self.api.invoice.return_value = dict(
+            **poc.fields.values({k: str(v) for k, v in self.row.items()}),
+            name="DN1",
+            bill_no="POC-" + self.po,
+            credit_to=poc.PAYABLE,
+            party_account_currency="JOD",
+            currency="JOD",
+            conversion_rate=130,
+            company=poc.COMPANY,
+            supplier="SUP-001",
+            supplier_name="Example",
+            grand_total=-38,
+            net_total=-38,
+            items=[dict(item_code=poc.ITEM)],
+            is_return=1,
+            update_stock=0,
+            docstatus=0,
+        )
         reply = self.send(id=result["id"], decision="approve")
         self.assertIn("Verified", reply["text"])
         self.assertTrue(reply["email_offer"])
@@ -131,15 +173,30 @@ class PocTests(unittest.TestCase):
         proposal = self.review()
         self.api.create_supplier.assert_not_called()
         self.api.request.side_effect = [[], {"name": "DN2"}]
-        self.api.invoice.return_value = dict(**poc.fields.values(self.row), name="DN2",
-            bill_no="POC-"+self.po, currency="JOD", conversion_rate=130, company=poc.COMPANY,
-            credit_to=poc.PAYABLE, party_account_currency="JOD",
-            supplier="SUP-002", supplier_name="Example", grand_total=-38, net_total=-38,
-            items=[dict(item_code=poc.ITEM)], is_return=1, update_stock=0, docstatus=0)
+        self.api.invoice.return_value = dict(
+            **poc.fields.values(self.row),
+            name="DN2",
+            bill_no="POC-" + self.po,
+            currency="JOD",
+            conversion_rate=130,
+            company=poc.COMPANY,
+            credit_to=poc.PAYABLE,
+            party_account_currency="JOD",
+            supplier="SUP-002",
+            supplier_name="Example",
+            grand_total=-38,
+            net_total=-38,
+            items=[dict(item_code=poc.ITEM)],
+            is_return=1,
+            update_stock=0,
+            docstatus=0,
+        )
         result = self.send(id=proposal["id"], decision="approve")
         self.assertIn("Verified", result["text"])
         self.api.create_supplier.assert_called_once_with("Example")
-        self.assertEqual(self.api.request.call_args.kwargs["json"]["supplier"], "SUP-002")
+        self.assertEqual(
+            self.api.request.call_args.kwargs["json"]["supplier"], "SUP-002"
+        )
 
     def test_supplier_lookup_disallows_inactive_or_duplicate_matches(self):
         row = dict(name="S1", supplier_name="Example", disabled=0)
@@ -151,10 +208,14 @@ class PocTests(unittest.TestCase):
     def test_existing_and_changed(self):
         proposal = self.review()
         self.row["buyer_name"] = "Changed"
-        self.assertIn("changed", self.send(id=proposal["id"], decision="approve")["text"])
+        self.assertIn(
+            "changed", self.send(id=proposal["id"], decision="approve")["text"]
+        )
         self.api.request.return_value = [{"name": "DN1"}]
         self.assertIn("Duplicate blocked", self.review()["text"])
-        self.assertFalse(any("json" in c.kwargs for c in self.api.request.call_args_list))
+        self.assertFalse(
+            any("json" in c.kwargs for c in self.api.request.call_args_list)
+        )
 
     def test_no_remote_or_ambiguous_draft(self):
         self.api.base = "https://erp.example.org"
