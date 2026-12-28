@@ -1,6 +1,6 @@
 # Procurement AI: complete project guide
 
-This guide describes the application **as implemented in this repository**. It is written for a business reviewer who wants to understand the demonstration and for a developer who needs to maintain it. The current application is a local procurement proof of concept (POC), with a browser chat, a Python backend, Databricks analytics, ERPNext records, Groq model calls, and optional internal test email.
+This guide describes the **historical chatbot workflow**. The current LedgerMind dashboard and its gated Process workflow are documented in `README.md` and `docs/PROJECT_ARCHITECTURE.md`. The chat remains available at `/legacy-chat`; its separate draft and email approval flow is unchanged.
 
 > **The central distinction:** Databricks identifies a *potential* overbilling recovery. ERPNext holds business documents. A number in a Databricks result does not by itself prove that a supplier agreed, that an ERPNext purchase invoice exists, or that money has been recovered.
 

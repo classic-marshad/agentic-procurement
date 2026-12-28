@@ -24,6 +24,7 @@ class PocTests(unittest.TestCase):
         self.row = dict(zip(poc.FIELDS, [self.po, "Example", "Buyer", 100, 1000, 100, 1100,
                                          100, 100, 10, 50, 12, 38]))
         self.row["po_total_value_JOD"] = 1000
+        self.row["invoice_value_JOD"] = 1100
         self.query = self.enterContext(patch.object(poc.get_overbilling_cases.__class__, "invoke",
                                                    return_value=[self.row]))
         self.api.request.return_value = []
@@ -45,15 +46,26 @@ class PocTests(unittest.TestCase):
         self.assertEqual(result["rows"][2][0], "CF25/PO3")
         self.model.assert_not_called()
 
-    def test_jod_overbilling_allows_source_invoice_below_po(self):
+    def test_source_invoice_below_po_is_not_eligible(self):
         self.row["invoice_value"] = 900
         self.row["overbilled_value"] = -100
         self.row["overbilling_pct"] = 5
         result = self.review()
-        self.assertEqual(result["review"]["recovery"], "JOD 38.00")
+        self.assertNotIn("id", result)
         self.assertIn("COALESCE(paid_value_JOD, 0) + COALESCE(AP_Value_JOD, 0)", OVERBILLING_SQL)
         self.assertIn("WHERE overbilled_JOD - dn_JOD > 0", OVERBILLING_SQL)
-        self.assertNotIn("invoice_value > po_total_value", OVERBILLING_SQL)
+        self.assertIn("ROUND(invoice_value, 2) > ROUND(po_total_value, 2)", OVERBILLING_SQL)
+        self.assertIn("ROUND(invoice_value_JOD, 2) > ROUND(po_total_value_JOD, 2)", OVERBILLING_SQL)
+
+    def test_ap_zero_grn_uses_verified_purchase_report_receipt(self):
+        self.row["grn_qty"] = 0
+        detail = {"po_number": self.po, "supplier_name": "Example", "invoice_number": "INV-SYN",
+                  "grn_number": "GRN-SYN", "article_code": "ITEM-SYN", "derived_invoice_rate": 11,
+                  "verified_grn_qty": 100}
+        with patch("app.erpnext.poc.invoice_details") as details:
+            details.invoke.return_value = [detail]
+            reviewed = poc.snapshot(self.api, self.po)
+        self.assertEqual(reviewed["evidence"]["grn_qty"], "100")
 
     def test_draft_review_blocks_an_existing_exact_erpnext_po(self):
         self.api.has_active_source_po.return_value = True
@@ -65,7 +77,8 @@ class PocTests(unittest.TestCase):
     def test_list_and_approve(self):
         with patch("chat.poc.links", return_value={}):
             result = self.send(question="Show top PO cases")
-        self.assertEqual(len(result["rows"][0]), 18)
+        self.assertEqual(len(result["rows"][0]), len(result["columns"]))
+        self.assertIn("net_potential_recovery_JOD", result["columns"])
         result = self.review()
         self.assertIn("38.00", result["text"])
         self.assertEqual(result["review"]["recovery"], "JOD 38.00")

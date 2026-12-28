@@ -9,6 +9,25 @@ import requests
 from dotenv import load_dotenv
 
 
+def _json_safe(value):
+    """Preserve Decimal precision and scale as numeric strings at the API boundary.
+
+    Frappe numeric fields accept numeric strings. Do not convert through float or
+    stringify other unsupported types; retain normal JSON encoder validation.
+    """
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("ERPNext JSON payload contains a non-finite Decimal")
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_json_safe(item) for item in value)
+    return value
+
+
 class ERPNext:
     def __init__(self):
         load_dotenv()
@@ -27,6 +46,8 @@ class ERPNext:
 
     def request(self, path, **kwargs):
         method = "POST" if "json" in kwargs else "GET"
+        if "json" in kwargs:
+            kwargs["json"] = _json_safe(kwargs["json"])
         response = self.session.request(
             method, f"{self.transport}/api/resource/{path}", timeout=15,
             allow_redirects=False, **kwargs
@@ -49,6 +70,52 @@ class ERPNext:
 
     def invoice(self, name):
         return self.request("Purchase Invoice/" + quote(name, safe=""))
+
+    def submit_invoice(self, draft):
+        """Submit one previously verified draft through Frappe's document method."""
+        if (not isinstance(draft, dict) or not draft.get("name") or
+                draft.get("doctype") != "Purchase Invoice" or draft.get("docstatus") != 0):
+            raise ValueError("A verified Purchase Invoice draft is required for submission")
+        try:
+            response = self.session.post(
+                f"{self.transport}/api/method/frappe.client.submit",
+                json=_json_safe({"doc": draft}), timeout=30, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise RuntimeError("ERPNext submission outcome unconfirmed; inspect the document") from exc
+        if response.status_code in (400, 401, 403, 417):
+            detail = ""
+            try:
+                data = response.json()
+                messages = json.loads(data.get("_server_messages", "[]"))
+                decoded = [json.loads(item) if isinstance(item, str) else item for item in messages]
+                detail = next((item.get("message", "") for item in decoded if isinstance(item, dict)), "")
+            except (ValueError, TypeError, AttributeError):
+                pass
+            detail = re.sub(r"<[^>]+>", "", unescape(str(detail)))[:240]
+            raise ValueError(f"ERPNext rejected submission (HTTP {response.status_code})" + (": " + detail if detail else ""))
+        if not 200 <= response.status_code < 300:
+            raise RuntimeError("ERPNext submission outcome unconfirmed; inspect the document")
+        try:
+            result = response.json(parse_float=Decimal)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError("ERPNext submission response unconfirmed; inspect the document") from exc
+        if not isinstance(result, dict) or not isinstance(result.get("message"), dict):
+            raise RuntimeError("ERPNext submission response unconfirmed; inspect the document")
+        return result["message"]
+
+    def submitted_pdf(self, name):
+        """Download ERPNext's own print of an already submitted debit note."""
+        doc = self.invoice(name)
+        if doc.get("docstatus") != 1 or doc.get("is_return") != 1:
+            raise ValueError("Only a submitted ERPNext debit note can be printed")
+        response = self.session.get(
+            f"{self.transport}/api/method/frappe.utils.print_format.download_pdf",
+            params={"doctype": "Purchase Invoice", "name": name}, timeout=45,
+            allow_redirects=False)
+        data = response.content
+        if not 200 <= response.status_code < 300 or not data.startswith(b"%PDF-") or len(data) > 10_000_000:
+            raise RuntimeError("ERPNext submitted debit note PDF is unavailable")
+        return data
 
     def supplier_id(self, supplier_name):
         rows = self.request("Supplier", params={

@@ -6,7 +6,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
-from app.databricks.client import get_overbilling_cases
+from app.databricks.client import get_overbilling_cases, invoice_details
 from app.erpnext.debit_note import _draft_lock, require
 from app.erpnext import fields
 
@@ -58,6 +58,15 @@ def snapshot(api, po):
             and len(supplier) <= 140 and supplier.isprintable(),
             "ERPNext needs a valid Databricks supplier name. No draft created.")
     row = {**row, "supplier_name": supplier}
+    if Decimal(str(row.get("grn_qty") or 0)) == 0:
+        details = invoice_details.invoke({"document": po, "limit": 3})
+        require(len(details) == 1 and details[0].get("po_number") == po
+                and str(details[0].get("supplier_name") or "").strip().casefold() == supplier.casefold()
+                and details[0].get("invoice_number") and details[0].get("grn_number")
+                and details[0].get("article_code") and details[0].get("derived_invoice_rate")
+                and Decimal(str(details[0].get("verified_grn_qty") or 0)) == Decimal(str(row["invoice_quantity"])) > 0,
+                "Purchase report GRN, invoice and line evidence is unavailable or inconsistent.")
+        row = {**row, "grn_qty": details[0]["verified_grn_qty"]}
     values = {k: Decimal(str(row[k])) for k in FIELDS[3:]}
     amount = values["net_potential_recovery_JOD"]
     gross = values["overbilled_JOD"]
@@ -65,7 +74,9 @@ def snapshot(api, po):
     require(all(v.is_finite() for v in values.values())
             and values["po_total_qty"] == values["invoice_quantity"] == values["grn_qty"] > 0
             and values["po_total_value"] > 0
+            and values["invoice_value"] > values["po_total_value"]
             and Decimal(str(row["po_total_value_JOD"])) > 0
+            and Decimal(str(row["invoice_value_JOD"])) > Decimal(str(row["po_total_value_JOD"]))
             and gross > 0 and adjusted >= 0 and amount > 0
             and abs(gross - adjusted - amount) <= Decimal("0.01"),
             "ERPNext POC blocked. Check quantities, JOD overbilling and debit note adjustments.")

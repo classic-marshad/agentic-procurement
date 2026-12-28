@@ -19,7 +19,9 @@ def smtp_ready():
 
 
 class OutlookError(Exception):
-    pass
+    def __init__(self, message, *, not_sent=False):
+        super().__init__(message)
+        self.not_sent = not_sent
 
 
 def outlook_ready():
@@ -34,11 +36,11 @@ def send_outlook(address, subject, body, *, file=None, html_body=None):
                             input=payload, capture_output=True, timeout=240,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode in (1, 10):
-        raise OutlookError("Microsoft sign-in or setup failed. Check Mail.Send consent. Nothing was sent.")
+        raise OutlookError("Microsoft sign-in or setup failed. Check Mail.Send consent. Nothing was sent.", not_sent=True)
     if result.returncode == 11:
-        raise OutlookError("Sign in with the same account as the test recipient. Nothing was sent.")
+        raise OutlookError("Sign in with the same account as the test recipient. Nothing was sent.", not_sent=True)
     if result.returncode == 12:
-        raise OutlookError("Microsoft rejected the email request. Check your mailbox and permissions.")
+        raise OutlookError("Microsoft rejected the email request. Check your mailbox and permissions.", not_sent=True)
     if result.returncode:
         raise OutlookError("Delivery unconfirmed. Check Sent Items before retrying.")
     return "Microsoft Graph"
@@ -56,6 +58,30 @@ def recipient(role):
     except (ValueError, HeaderParseError):
         pass
     return ""
+
+
+def submitted_notice(case, debit_note_ref):
+    """Deterministic internal-test notice for a verified submitted debit note."""
+    address = recipient("SUPPLIER")
+    if not address:
+        raise ValueError("Authorized internal test recipient is not configured")
+    amount = Decimal(str(case["net_jod"]))
+    if not amount.is_finite() or amount <= 0 or case.get("action_kind") not in ("linked", "standalone"):
+        raise ValueError("Verified linked recovery amount is required")
+    po, invoice = case["po"], case.get("erp_invoice") or case.get("invoice") or "Databricks PO recovery"
+    body = (f"Internal recovery test notice for {case['supplier']}\n\n"
+            f"Purchase order: {po}\nOriginal invoice: {invoice}\n"
+            f"Submitted ERPNext debit note: {debit_note_ref}\n"
+            f"Verified adjustment: JOD {amount:,.3f}\n"
+            f"PO unit rate: {case.get('po_unit_rate') or 'See source documents'}\n"
+            f"Invoice unit rate: {case.get('invoice_unit_rate') or 'See source documents'}\n\n"
+            "The attached PDF is the submitted ERPNext debit note. This test message "
+            "was redirected to the authorized internal mailbox; no supplier was contacted. "
+            "Submission records an accounting adjustment, not cash recovery.\n\n"
+            "LedgerMind Finance")
+    return {"address": address,
+            "subject": f"[Internal test] Submitted debit note {debit_note_ref} for {po}",
+            "body": body, "attachment": f"submitted-debit-note-{debit_note_ref}.pdf"}
 
 
 def poc_preview(doc):
@@ -80,7 +106,7 @@ def poc_preview(doc):
                       "Please confirm whether you agree with the proposed adjustment. If your records differ, "
                       "please share the relevant invoice and agreed pricing details so we can review them together.\n\n"
                       "Kind regards,\nProcurement Team\n\n"
-                      "Internal test only. This message was sent to the test mailbox; no supplier has been contacted."),
+                      "Internal test preview only. No supplier has been contacted."),
                 html="")
     preview["html"] = poc_email_html(po, supplier, doc["name"], amount, preview["body"])
     return preview

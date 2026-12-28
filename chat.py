@@ -26,6 +26,8 @@ from app.erpnext import poc
 from app.erpnext.debit_note import create_draft, investigate, compare_prices
 
 app = Flask(__name__)
+from app.ledgermind.api import bp as ledgermind_bp
+app.register_blueprint(ledgermind_bp)
 app.config.update(SECRET_KEY=secrets.token_hex(), SESSION_COOKIE_SAMESITE="Strict",
                   MAX_CONTENT_LENGTH=4096, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
 pending = {}
@@ -583,6 +585,9 @@ def route(state):
             return agent.respond(state, lambda name, args, doc: model_tool(state, name, args, doc),
                                  on_progress=progress)
         except agent.ModelError as exc:
+            if "External model transport is disabled" in str(exc):
+                progress("Using local deterministic rules")
+                return rules(state)
             if (str(exc).startswith(("Could not get a valid Groq response", "The AI response could not be read"))
                     and not re.search(r"\b(?:ERP\s?NEXT|ERP)\b", state["question"], re.I)):
                 fallback = list_request(state["question"])
@@ -842,7 +847,7 @@ def approval(state):
     progress("Creating the approved draft in ERPNext")
     result = create_draft(api, c, approved=True)
     text, _, link = result.partition(" | ")
-    status, preview = email.notify(c, text, link, finance)
+    status, preview = email.notify(c, text, link, "")
     return {"reply": dict(source="ERPNext", text=f"{text} for {c['invoice']} · "
                           f"{c['currency']} {c['amount']:,.2f} potential recovery. No stock update. {status}",
                           link=link, preview=preview)}
@@ -865,9 +870,8 @@ def build():
 
 @app.get("/mode")
 def mode():
-    return {"mode": (f"Groq · {agent.MODEL} (fallback: {agent.FALLBACK_MODEL})"
-                     if agent.enabled() else "Keyword mode · no Groq key"),
-            "transcription": agent.enabled(), "quota": agent.quota}
+    return {"mode": "Local rules - external models disabled for privacy",
+            "transcription": False, "quota": agent.quota}
 
 
 @app.post("/transcribe")
@@ -891,6 +895,21 @@ def transcribe():
 
 @app.get("/")
 def index():
+    session.setdefault("sid", secrets.token_hex())
+    session.setdefault("ledger_sid", secrets.token_hex(32))
+    response = app.send_static_file("ledger/index.html")
+    if not request.cookies.get("chat_owner"):
+        response.set_cookie("chat_owner", secrets.token_hex(), httponly=True,
+                            samesite="Strict", max_age=31536000)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self'; base-uri 'none'")
+    return response
+
+
+@app.get("/legacy-chat")
+def legacy_chat():
     session.setdefault("sid", secrets.token_hex())
     response = app.send_static_file("index.html")
     if not request.cookies.get("chat_owner"):

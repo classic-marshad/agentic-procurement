@@ -1,10 +1,39 @@
-# Agentic Procurement: End-to-End Architecture and Design
+# LedgerMind: Architecture and Design
+
+## LedgerMind feature branch addendum (28 December 2026)
+
+LedgerMind is the application name. Its dashboard is served at `/` as a single-page POC based on `ui-reference/`. It uses `static/ledger/` for presentation and `app/ledgermind/` for API, investigation, SQLite journal, and assistant logic. The previous chat is still served at `/legacy-chat`. This addendum describes the new feature; the historical architecture below documents the prior chat behavior.
+
+```mermaid
+flowchart LR
+  UI[LedgerMind dashboard] --> API[Local Flask ledger API]
+  API --> G[LangGraph investigation]
+  G --> D[Databricks candidate and detail queries]
+  G --> E[ERPNext reconciliation]
+  API --> S[(Local SQLite journal)]
+  API --> W[Session-bound Process run]
+  W --> E
+  W --> P[ERPNext submitted PDF]
+  W --> M[Internal test mail service]
+```
+
+The graph has three deterministic nodes: Procurement Intelligence validates Databricks AP JOD values; Reconciliation checks the purchase report, ERPNext supplier, PO, invoice, and existing adjustments; Recovery Advisor determines case eligibility. No LLM participates. Each node logs only its name, duration, state, and error type. Source identifiers and confidential evidence are not logged by the graph.
+
+The warehouse SQL in `app/databricks/queries.py` remains the source of AP net potential recovery: JOD overbilling less existing debit-note adjustments. It now also requires invoice value to exceed PO value in both source and JOD columns. The UI formats verified JOD values to three decimals. The AP view currently supplies `grn_qty = 0` for CF25 rows, so discovery matches ordered and invoiced quantity, while reconciliation requires a unique purchase-report line with verified receipt quantity, invoice reference, supplier, and rate. In an aggregate-only read-only diagnosis of the filtered top 20, 18 candidates had multiple purchase-report rows per PO and 2 lacked a derivable invoice rate. They remain Blocked until source mapping can be made unambiguous. A linked case becomes Ready only when its validated ERPNext correction equals the JOD warehouse amount. Standalone CF25 POC drafts use a demo item and illustrative conversion and are never eligible for automated submission.
+
+`app/ledgermind/store.py` persists cases, audit events, runs, and each run's case stages. One Process POST atomically binds exact IDs, JOD amounts, and case versions to the local browser session; duplicate or overlapping starts are rejected. `app/ledgermind/processing.py` executes the linked path sequentially per case: revalidate warehouse and ERPNext; create and read back a draft; verify supplier, source invoice, return account, item accounting dimensions, amount and no stock movement; submit through `frappe.client.submit`; read back `docstatus = 1`; download ERPNext's own PDF; send the deterministic notice to the configured internal test recipient; record provider acceptance. A failure in one case does not stop the rest. Unknown write and mail outcomes become Unconfirmed, and interrupted runs become Unconfirmed after restart. Safe retry is limited to a known draft-verification or rejected-submission state, a submitted document awaiting PDF, or a mail provider response that definitively says nothing was sent. An uncertain submission or mail send is never blindly retried. Submission and email acceptance are not cash recovery.
+
+LedgerMind needs no separate access token. The server accepts only local requests. Mutations require a session CSRF header and same-origin request. Automated posting and mail are disabled unless `LEDGERMIND_AUTO_PROCESS=1`, ERPNext is on localhost, and the authorized internal test mailbox is configured. The Process click is the single explicit authorization for the displayed batch. This is a single-user localhost POC, without organizational identity or production access audit, and must not be exposed on a network. SQLite contains financial details and must be protected at the OS level. External Groq transport raises a privacy error. Common assistant questions are answered deterministically; an optional loopback Ollama classifier receives only the question, never case data, and only selects a deterministic answer type. No Google Fonts or other third-party frontend requests are used.
+
+Known limits: the homepage scans the top 20 current candidates, not the entire warehouse. The currently diagnosed top cases are blocked by purchase-report ambiguity. No live submission or mail delivery has been run or verified by automated tests. ERPNext print rendering, return accounting, integration-user permissions, and Outlook delivery still need controlled local POC verification. A standalone adjustment needs a real original ERPNext invoice and approved currency/accounting mapping before it can be posted. Provider acceptance does not prove inbox delivery. The optional local LLM classifier has mocked tests; no installed local model was evaluated. No read-only MCP connectors or admin dashboard were added.
+
+The sections below document the historical chatbot workflow. Its separate draft and email approval rules remain in `/legacy-chat`; they do not describe the dashboard Process action.
 
 **Implementation reference:** repository state on 22 December 2026  
 **Audience:** business reviewers, developers, testers, and operators  
 **System type:** single-user, locally hosted procurement proof of concept
 
-This document describes the implemented application. It distinguishes a calculated recovery candidate, an ERPNext draft, a posted accounting adjustment, and an email accepted for delivery. They are different events. The application creates only unposted debit-note drafts and sends only separately approved internal test email.
+This historical section distinguishes a calculated recovery candidate, an ERPNext draft, a posted accounting adjustment, and an email accepted for delivery. They are different events. The legacy chatbot creates only unposted debit-note drafts and sends only separately approved internal test email.
 
 ## 1. Executive overview
 

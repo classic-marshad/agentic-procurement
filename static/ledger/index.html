@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>LedgerMind</title>
+    <link rel="stylesheet" href="/static/ledger/styles.css" />
+    <style>
+      .notice {
+        margin: 12px 0;
+        padding: 12px 16px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+      }
+      .notice[hidden] {
+        display: none;
+      }
+      .pager {
+        justify-content: flex-end;
+        padding: 12px 18px;
+      }
+      .sh,
+      .sb,
+      .sf {
+        padding: 18px 24px;
+      }
+      .sb {
+        max-height: 60vh;
+        overflow: auto;
+      }
+      .sf {
+        border-top: 1px solid var(--line);
+      }
+      .line {
+        gap: 20px;
+      }
+      .auth {
+        max-width: 420px;
+      }
+      .auth input,
+      .approval-input {
+        width: 100%;
+        margin: 10px 0;
+        padding: 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .wide-btn {
+        white-space: nowrap;
+      }
+      .summary-actions {
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .muted-small {
+        font-size: 12px;
+        color: var(--mute);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap bar">
+        <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="10" />
+          <path
+            d="M11 13h18M11 20h9"
+            stroke="#fff"
+            stroke-width="3.5"
+            stroke-linecap="round"
+          />
+          <path
+            d="M16 27l4 4 9-10"
+            fill="none"
+            stroke="#fff"
+            stroke-width="3.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <div class="grow">
+          <b class="name">LedgerMind</b>
+          <div class="mute">Agentic Financial Recovery & Reconciliation</div>
+        </div>
+        <div class="bar">
+          <span class="av" style="border-radius: 99px">M</span><b>Marshad</b>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="bar">
+        <div class="grow">
+          <h1>Overbilling Cases</h1>
+          <div class="mute" id="checked" role="status">Connecting…</div>
+        </div>
+        <button id="ref" type="button">Scan Now</button
+        ><button id="process-selected" type="button">Process Selected (0)</button
+        ><button id="every" class="p wide-btn" type="button">Process All (0)</button>
+      </div>
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <section class="kpi" id="kpi"></section>
+      <section class="card">
+        <div class="bar tools">
+          <label class="search"
+            ><svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-4-4" /></svg
+            ><input
+              id="q"
+              type="search"
+              aria-label="Search"
+              placeholder="Search supplier, PO or invoice"
+          /></label>
+          <div class="seg" id="seg"></div>
+        </div>
+        <div
+          class="scroll"
+          tabindex="0"
+          role="region"
+          aria-label="Overbilling cases table"
+        >
+          <table>
+            <thead>
+              <tr>
+                <th>
+                  <input
+                    type="checkbox"
+                    id="all"
+                    aria-label="Select eligible cases on this page"
+                  />
+                </th>
+                <th>Supplier</th>
+                <th>PO number</th>
+                <th>Invoice</th>
+                <th class="n">PO value (JOD)</th>
+                <th class="n">Invoice value (JOD)</th>
+                <th class="n">Net Potential Recovery (JOD)</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div class="bar pager">
+          <span id="page-info" class="grow mute"></span
+          ><button id="prev" type="button">Previous</button
+          ><button id="next" type="button">Next</button>
+        </div>
+      </section>
+    </main>
+    <div id="dock" class="bar" hidden>
+      <b class="grow" id="count"></b
+      ><button id="clear" type="button">Clear</button
+      ><button id="match" type="button">Select all eligible matching</button
+      ><button id="draft-selected" class="p" type="button">Process Selected (0)</button>
+    </div>
+    <aside id="ai" class="card" hidden aria-label="AI Assistant">
+      <div class="ch">
+        <span class="orb"
+          ><svg class="bot" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 4v5" stroke="currentColor" stroke-width="2" />
+            <circle cx="16" cy="4" r="2.2" />
+            <rect
+              x="5"
+              y="9"
+              width="22"
+              height="18"
+              rx="7"
+              fill="currentColor"
+            />
+            <rect x="8.5" y="13" width="15" height="9" rx="4.5" />
+            <circle class="eye" cx="13" cy="17.5" r="2" />
+            <circle class="eye" cx="19" cy="17.5" r="2" /></svg
+        ></span>
+        <div class="grow">
+          <b>Ask LedgerMind</b
+          ><small
+            ><i class="live"></i>Ready · answers from investigated cases</small
+          >
+        </div>
+        <button id="expand" aria-label="Expand or shrink chat">⤢</button
+        ><button id="close-ai" aria-label="Close assistant">✕</button>
+      </div>
+      <div id="chat" role="log"></div>
+      <div class="chips">
+        <button
+          type="button"
+          data-question="What is the net potential recovery?"
+        >
+          Net potential recovery</button
+        ><button type="button" data-question="Which is the largest recovery case?">
+          Largest recovery case</button
+        ><button type="button" data-question="Why are cases blocked?">
+          Why are cases blocked?
+        </button
+        ><button type="button" data-question="What happened during the latest processing run?">
+          Processing summary
+        </button>
+      </div>
+      <form id="ask-form" class="bar">
+        <input
+          class="grow"
+          id="box"
+          aria-label="Question"
+          autocomplete="off"
+          placeholder="Ask about a supplier, PO or total"
+        /><button class="p send" aria-label="Send">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M12 19V5M5 12l7-7 7 7" />
+          </svg>
+        </button>
+      </form>
+    </aside>
+    <button id="fab" class="p" aria-label="Ask LedgerMind">
+      <svg class="bot" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 4v5" stroke="currentColor" stroke-width="2" />
+        <circle cx="16" cy="4" r="2.2" />
+        <rect x="5" y="9" width="22" height="18" rx="7" fill="currentColor" />
+        <rect x="8.5" y="13" width="15" height="9" rx="4.5" />
+        <circle class="eye" cx="13" cy="17.5" r="2" />
+        <circle class="eye" cx="19" cy="17.5" r="2" /></svg
+      ><span>Ask LedgerMind</span>
+    </button>
+    <dialog id="d" aria-label="Case details"></dialog>
+    <script src="/static/ledger/app.js"></script>
+  </body>
+</html>

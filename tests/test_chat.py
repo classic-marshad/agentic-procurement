@@ -309,10 +309,10 @@ class ChatTests(unittest.TestCase):
             proposal = self.send(question="Create debit note ACC-PINV-2026-00123")
             send.assert_not_called()
             result = self.send(id=proposal["id"], decision="approve")
-            self.assertEqual(send.call_args.args[0], "FINANCE")
+            send.assert_not_called()
             for _ in range(2):
                 self.send(email_id=result["email_id"], decision="approve")
-            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_count, 1)
             self.assertEqual(send.call_args.args[0], "SUPPLIER")
             self.write.assert_called_once()
 

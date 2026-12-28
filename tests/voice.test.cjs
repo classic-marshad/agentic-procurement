@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 
-function page(supported=true){
+function page(supported=true,confidential=false){
   let recognition
   let now=0,id=0
   const timers=new Map()
@@ -34,7 +34,8 @@ function page(supported=true){
   const elements={'#mic':mic,'#voiceStatus':status,'#pdfPreview':dialog,
     '#pdfFrame':frame,'#closePdfPreview':closePdf,form,input}
   const context=vm.createContext({
-    window:{webkitSpeechRecognition:supported?Speech:null,addEventListener(){},location:{href:'http://127.0.0.1:8941/'}},
+    window:{webkitSpeechRecognition:supported?Speech:null,LEDGERMIND_SYNTHETIC_VOICE_DEMO:!confidential,
+      addEventListener(){},location:{href:'http://127.0.0.1:8941/'}},
     document:{querySelector:s=>elements[s],querySelectorAll:()=>[],documentElement:{dataset:{}}},
     URL:{createObjectURL(){return 'blob:pdf-preview'},revokeObjectURL(url){revoked.push(url)}},
     addEventListener(){},matchMedia(){return {matches:false}},
@@ -82,21 +83,29 @@ test('voice cannot authorize a draft',()=>{
   assert.match(p.status.textContent,/button/)
 })
 
-test('continuous speech resets five-second silence and survives browser endpointing',()=>{
+test('continuous speech resets three-second silence and survives browser endpointing',()=>{
   const p=page()
   const first=p.start()
   assert.equal(first.continuous,true)
-  p.tick(4500)
+  p.tick(2500)
   first.speak('show')
   first.onend()
-  p.tick(4000)
+  p.tick(2000)
   assert.notEqual(p.current,first)
   p.current.speak('orders')
-  p.tick(4999)
+  p.tick(2999)
   assert.equal(p.submit.disabled,true)
   p.tick(1)
   assert.equal(p.submit.disabled,false)
   assert.equal(p.input.value,'show orders')
+})
+
+test('confidential mode disables browser and cloud transcription',()=>{
+  const p=page(true,true)
+  assert.equal(p.mic.disabled,true)
+  assert.match(p.status.textContent,/confidential business questions/)
+  assert.equal(p.start(),undefined)
+  assert.equal(p.input.readOnly,undefined)
 })
 
 test('PDF preview closes back to the same chat without navigating away',async()=>{

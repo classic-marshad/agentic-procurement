@@ -54,3 +54,26 @@ def render(doc):
     SimpleDocTemplate(buffer, pagesize=A4, leftMargin=48, rightMargin=48,
                       topMargin=40, bottomMargin=40).build(story)
     return buffer.getvalue()
+
+
+def render_linked(doc, case):
+    """Evidence summary for a verified, unposted invoice-linked correction."""
+    if (doc.get("docstatus") != 0 or doc.get("is_return") != 1
+            or doc.get("update_stock") or doc.get("return_against") != case["erp_invoice"]
+            or doc.get("currency") != "JOD"):
+        raise ValueError("Linked draft changed; PDF blocked")
+    from decimal import Decimal
+    if Decimal(str(doc["grand_total"])) != -Decimal(case["net_jod"]):
+        raise ValueError("Linked draft amount changed; PDF blocked")
+    buffer = BytesIO()
+    styles = getSampleStyleSheet()
+    story = [Paragraph("Debit Note Draft Summary", styles["Title"]),
+             Paragraph("UNPOSTED - NO STOCK MOVEMENT", styles["Heading2"]), Spacer(1, 12)]
+    for label, value in (("ERPNext draft", doc["name"]), ("Supplier", case["supplier"]),
+                         ("Purchase order", case["po"]), ("Source invoice", case["erp_invoice"]),
+                         ("Net potential recovery", "JOD " + case["net_jod"])):
+        story.append(Paragraph(f"{label}: {escape(str(value))}", styles["Normal"]))
+    story.append(Spacer(1, 12))
+    story.append(Paragraph("This draft is not a posted adjustment or cash recovery.", styles["Normal"]))
+    SimpleDocTemplate(buffer, pagesize=A4).build(story)
+    return buffer.getvalue()

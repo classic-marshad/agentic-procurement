@@ -1,6 +1,15 @@
 const SILENCE_MS=3000
 
 function setupVoice(field,submit){
+  if(window.LEDGERMIND_SYNTHETIC_VOICE_DEMO!==true){
+    const mic=document.querySelector('#mic'), status=document.querySelector('#voiceStatus')
+    const message='Voice input is disabled for confidential business questions. Please type your question.'
+    mic.disabled=true
+    mic.onclick=()=>{}
+    status.textContent=message
+    return {notice(text){status.textContent=text},reset(){mic.disabled=true;status.textContent=message},
+      configure(){mic.disabled=true;status.textContent=message},listening:false,dictated:false}
+  }
   const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition
   const Audio=window.AudioContext || window.webkitAudioContext
   const format=Audio && window.navigator?.mediaDevices?.getUserMedia && window.MediaRecorder &&

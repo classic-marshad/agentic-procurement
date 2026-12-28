@@ -351,13 +351,15 @@ function renderReview(parent,review){
   ])add(list,'li',detail)
 }
 function renderEmailResult(parent,result){
-  const card=add(parent,'div','','card email-result')
+  const card=add(parent,'div','','card ok email-result')
   const head=add(card,'div','','ch')
-  add(head,'h3','Accepted by Microsoft')
-  add(head,'span','Delivery unverified','chip info')
-  add(card,'p','The email was accepted for delivery. It may take additional time to reach the internal test inbox. Check that mailbox before retrying to avoid a duplicate.')
+  add(head,'h3','Email request accepted')
+  add(head,'span','Accepted by Microsoft','chip ok')
+  add(card,'p','Microsoft accepted the email request.')
+  add(card,'p','Delivery unverified')
   const details=add(card,'details')
   add(details,'summary','Message details')
+  add(details,'p','Inbox delivery is not confirmed. Check the recipient mailbox before sending again to avoid a duplicate.')
   const facts=add(details,'dl','','kv')
   for(const [label,value] of [
     ['Recipient',result.recipient],['Accepted',result.submitted_utc],
@@ -497,7 +499,7 @@ function show(box,r,archived=false,trace=null){
             open.target='_blank'
             open.rel='noopener noreferrer'
           }else if(r.poc && !archived){
-            const draft=add(actions,'button','Review debit note draft','mini pri')
+            const draft=add(actions,'button','Create debit note','mini pri')
             draft.type='button'
             draft.onclick=()=>send({question:'Review POC draft '+value},'Review debit note draft for '+value)
           }
@@ -613,10 +615,10 @@ function show(box,r,archived=false,trace=null){
       }
       if(r.mail_provider==='Outlook')add(preview,'small','Microsoft may ask you to sign in with the test address. Only that mailbox will receive the message.')
       UI.showBar('Send the mail? Nothing goes to the supplier.',
-        'Send mail','Discard email',
+        'Send mail','Discard mail',
         ()=>send({decision:'approve',email_id:r.email_id,
           subject:subjectInput.value,body:bodyInput.value},'Send mail'),
-        ()=>send({decision:'reject',email_id:r.email_id},'Discard email'))
+        ()=>send({decision:'reject',email_id:r.email_id},'Discard mail'))
     }
   }
   if(r.id && !archived){

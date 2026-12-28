@@ -126,6 +126,8 @@ SCHEMAS = [schema(name, description) for name, description in TOOLS.items()]
 
 
 def enabled():
+    # Keep legacy mode detection for callers; the transport below is the
+    # central deny-by-default boundary for every model and transcription call.
     return bool(os.getenv("GROQ_API_KEY", "").strip())
 
 
@@ -142,9 +144,7 @@ class GroqAdapter(requests.adapters.HTTPAdapter):
 
 
 def groq_post(endpoint="chat/completions", **kwargs):
-    with requests.Session() as client:
-        client.mount("https://api.groq.com/", GroqAdapter())
-        return client.post("https://api.groq.com/openai/v1/" + endpoint, **kwargs)
+    raise ModelError("External model transport is disabled for confidential business workflows.")
 
 
 def transcribe(audio, mime, extension):

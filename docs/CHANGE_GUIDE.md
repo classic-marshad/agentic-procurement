@@ -1,4 +1,12 @@
-# Agentic Procurement POC: Where to Change Queries and Behavior
+# LedgerMind POC: Where to Change Queries and Behavior
+
+## LedgerMind configuration and extension
+
+The LedgerMind dashboard is the main route `/`; its internal endpoints are in `app/ledgermind/api.py`. LedgerMind itself needs no access token. Keep the local journal at `instance/ledgermind.sqlite3` or set `LEDGERMIND_DB` to another protected local path. Do not commit that database or any real-case fixture.
+
+Change warehouse selection and financial logic only after reviewing `app/databricks/queries.py`, `app/databricks/client.py`, and the Decimal checks in `app/ledgermind/workflow.py`. ERPNext draft rules remain in `app/erpnext/debit_note.py` and `app/erpnext/poc.py`; do not add posting or submission to either route. Recipient restrictions remain in `app/notifications/email.py`. PDF evidence is in `app/notifications/attachment.py`. To adjust approval expiry or scan bounds, update `app/ledgermind/workflow.py` and the corresponding tests.
+
+Run `.\.venv\Scripts\python.exe -m unittest discover -s tests -q` for backend regression tests and `node --check static/ledger/app.js` for dashboard syntax. Source and mail services must be mocked in automated tests. The preexisting `test_poc.PocTests.test_list_and_approve` assertion expected 18 columns while the implementation returns 12; the test now verifies that row and header lengths agree and that the recovery column is present.
 
 This is the maintenance handoff for the current local proof of concept. Use it when a report definition, source view, business rule, chat route, or integration setting needs to change. The [architecture document](PROJECT_ARCHITECTURE.md) explains the full system; this guide identifies the edit points and the checks to run afterward.
 
@@ -31,8 +39,9 @@ The two source views themselves live in Databricks. Changing a view definition o
 
 1. PO starts with `CF25`.
 2. Positive PO quantity and positive source PO value.
-3. Ordered, received, and invoiced quantities match.
-4. Net potential recovery in JOD is positive.
+3. Ordered and invoiced quantities match; received quantity is verified later from the purchase report.
+4. Invoice value exceeds PO value in both source and JOD columns.
+5. Net potential recovery in JOD is positive.
 
 The main calculations are:
 
@@ -43,7 +52,9 @@ net potential recovery JOD = gross JOD - prior adjustment JOD
 overbilling percent = 100 * gross JOD / po_total_value_JOD
 ```
 
-`AP_Value_JOD` is negative in the current report convention. `invoice_value - po_total_value` is a separate source-basis comparison and must not be substituted for the JOD recovery. If Databricks changes sign conventions or field meaning, update the SQL, explanatory text, POC checks, and tests together.
+`AP_Value_JOD` is negative in the current report convention. `invoice_value - po_total_value` is an eligibility filter, not the recovery calculation; the JOD recovery remains gross less prior adjustments. If Databricks changes sign conventions or field meaning, update the SQL, explanatory text, POC checks, and tests together.
+
+The dashboard Process path lives in `app/ledgermind/processing.py`, with persistent runs and stages in `store.py`, session/CSRF routes in `api.py`, submission and submitted-PDF transport in `app/erpnext/client.py`, and the deterministic internal notice in `app/notifications/email.py`. It is off unless `LEDGERMIND_AUTO_PROCESS=1` and ERPNext and the authorized test mailbox are local POC ready. Standalone demo drafts in `poc.py` cannot enter this path because they have no real original ERPNext invoice and use illustrative accounting values.
 
 `OVERBILLING_SQL` adds ordering and `LIMIT :limit OFFSET :offset_rows` to `_CASES`. `SUPPLIER_SQL` groups shared candidates. `PERCENTAGE_PO_SQL` and `PERCENTAGE_SUPPLIER_SQL` apply percentage limits to individual POs; supplier aggregation follows that filter. `DETAIL_SQL` joins the candidate set to `vw_rpt_purchase_report` and computes a derived invoice unit rate only when one matching purchase-report line passes the consistency checks.
 
