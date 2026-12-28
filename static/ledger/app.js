@@ -1,0 +1,210 @@
+'use strict';
+// UI and local quick summaries only. All remote calls are fixed read-only GETs.
+(() => {
+  const $ = id => document.getElementById(id);
+  const esc = value => String(value ?? '—').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
+  const text = (id, value) => { $(id).textContent = value; };
+  const money = value => {
+    if (value === null || value === undefined) return '—';
+    const m = /^(-?)(\d+)\.(\d{2})$/.exec(String(value));
+    return m ? m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + m[3] : '—';
+  };
+  const stamp = value => value ? String(value).replace('T',' ').replace(/\.\d+(?=\+00:00$)/,'').replace(/\+00:00$/,'') + ' UTC' : '—';
+  const state = r => r.status + (r.expired ? ' (expired)' : '');
+  const statusClass = s => ['Submitted','Completed','Accepted'].includes(s) ? 'good' :
+    ['Unconfirmed','Stopped','Blocked','Failed'].includes(s) ? 'bad' :
+    ['Candidate','Ready','Preview','Preparing','Submitting','Running','Sending','Processing','Creating','Draft received','Draft verified','Draft reconciled'].includes(s) ? 'warn' : 'neutral';
+  const statusCell = r => '<span class="pill '+statusClass(r.status)+'">'+esc(state(r))+'</span>';
+  const who = (name, i) => '<button type="button" class="who" data-info="'+i+'"><span class="av">'+esc(name?.[0] || '?')+'</span><b>'+esc(name)+'</b></button>';
+  const columns = {
+    candidates: [['Supplier','supplier','who'],['PO number','po','id'],['PO value (JOD)','po_value_jod','money'],['Invoice value (JOD)','invoice_value_jod','money'],['Net potential recovery (JOD)','net_jod','money'],['Status','status','status']],
+    operations: [['Supplier','supplier','who'],['PO number','po','id'],['Debit note','reference','id'],['Potential adjustment (JOD)','amount_jod','money'],['Status','status','status'],['Updated (UTC)','updated','time']],
+    batches: [['Batch ID','batch_id','id'],['Status','status','status'],['Submitted / planned',r=>r.recorded_submitted_count+' / '+r.planned_count],['Planned (JOD)','planned_total_jod','money'],['Cap (JOD)','cap_jod','money'],['Updated (UTC)','updated','time']],
+    notifications: [['PO number','po','id'],['Debit note','reference','id'],['Status','status','status'],['Updated (UTC)','updated','time']],
+    supplier_groups: [['Supplier ID','supplier_id','who'],['Batch ID','batch_id','id'],['Status','status','status'],['Updated (UTC)','updated','time']],
+    recoveries: [['Supplier ID','supplier_id','who'],['Batch ID','batch_id','id'],['Original status','original_status'],['Recovery status','status','status'],['Updated (UTC)','updated','time']]
+  };
+  const views = {candidates:'Overbilling Cases', operations:'Debit note operations', batches:'Batches',
+    notifications:'PO notifications', supplier_groups:'Supplier emails', recoveries:'Recovery history'};
+  const historical = Object.keys(views).filter(k=>k!=='candidates');
+  let snapshot=null, candidates=null, view='candidates', filter='', page=0, historyBusy=false, scanBusy=false;
+  let historyError=false, scanError=false, greeted=false;
+  const size=20;
+  const getSection = () => view === 'candidates' ? candidates : snapshot?.[view];
+  const rows = () => getSection()?.rows || [];
+  const matches = () => rows().filter(r => (!filter || r.status === filter) &&
+    Object.values(r).some(v=>String(v??'').toLowerCase().includes($('q').value.trim().toLowerCase())));
+  const visible = () => matches().slice(page*size,(page+1)*size);
+  function notice() {
+    const issues=[];
+    if(historyError) issues.push('Saved journals could not be read. Refresh records to try again.');
+    if(scanError) issues.push('Candidate scan unavailable. Check the POC configuration and source connections, then scan again.');
+    $('notice').hidden=!issues.length; text('notice',issues.join(' '));
+  }
+  function card(title,value,subtitle,hero=false,progress=null) {
+    const track=progress===null?'':'<progress class="track" max="100" value="'+Math.max(0,Math.min(100,progress))+'" aria-label="Share of displayed records"></progress>';
+    return '<div class="k'+(hero?' hero':'')+'"><span class="mute">'+esc(title)+'</span><b>'+esc(value)+'</b>'+track+'<span class="mute">'+esc(subtitle)+'</span></div>';
+  }
+  const available = s => s?.state === 'available';
+  function summary() {
+    const ops=snapshot?.operations, notes=snapshot?.notifications, batches=snapshot?.batches;
+    const accepted=available(notes)?notes.rows.filter(r=>r.status==='Accepted').length:null;
+    $('kpi').innerHTML=
+      card('Net Potential Recovery', candidates?'JOD '+money(candidates.total_potential_jod):'—',
+        candidates?candidates.rows.length+' candidates · '+candidates.scanned_rows+' source rows checked · not approved':'Scan to load the top 20 source rows',true)+
+      card('Submitted Potential Adjustment',available(ops)?'JOD '+money(ops.submitted_total_jod):'—',
+        'Visible saved Submitted operations · not cash recovered')+
+      card('Debit Notes Submitted',available(ops)?ops.submitted_count:'—',
+        available(ops)?ops.rows.length+' visible PO operations · '+(ops.has_more?'latest '+ops.limit:'saved journal'):'Saved journal unavailable',
+        false,available(ops)?100*ops.submitted_count/(ops.rows.length||1):null)+
+      card('PO Notifications Accepted',accepted??'—',
+        (available(batches)?batches.rows.length+' saved batch plans · ':'')+'Provider acceptance, not delivery',
+        false,available(notes)?100*accepted/(notes.rows.length||1):null);
+  }
+  function rowCell(r,[label,key,kind],i) {
+    const val=typeof key==='function'?key(r):r[key];
+    const contents=kind==='money' ? '<b>'+esc(money(val))+'</b>' : kind==='status' ? statusCell(r) :
+      kind==='who' ? who(val,i) : kind==='time' ? esc(stamp(val)) : esc(val);
+    return '<td'+(kind==='money'?' class="n"':kind==='id'?' class="id-cell"':'')+'>'+contents+'</td>';
+  }
+  function description() {
+    if(view==='candidates'){
+      if(scanBusy) return 'Scanning ranked Databricks rows and checking exact ERPNext references…';
+      if(scanError) return 'Candidate scan unavailable · no results retained';
+      if(!candidates) return 'Scan Now to find candidates from the top 20 source rows.';
+      const skipped=candidates.scanned_rows-candidates.rows.length;
+      const reasons={existing_operation:'existing operation',existing_erpnext_reference:'ERPNext match',
+        ambiguous_in_window:'ambiguous source row',missing_supplier:'missing supplier'};
+      const details=Object.entries(candidates.skipped_counts||{}).map(([key,count])=>count+' '+(reasons[key]||'other exclusion')).join(', ');
+      return 'Read-only scan · '+candidates.scanned_rows+' source rows · '+candidates.rows.length+' candidates · '+skipped+
+        ' skipped'+(details?' ('+details+')':'')+' · checked '+stamp(candidates.generated_utc)+' · report may be cached';
+    }
+    if(historyBusy) return 'Reading saved journals…';
+    if(historyError) return 'Saved journal data unavailable';
+    const section=getSection();
+    if(!section || section.state==='not_initialized') return 'Local journal not initialized';
+    return 'Saved records · '+(section.has_more?'latest '+section.limit+' (more exist)':section.rows.length+' recorded')+' · '+stamp(snapshot.generated_utc);
+  }
+  function render() {
+    summary(); notice(); text('view-title',views[view]); text('checked',description());
+    $('views').innerHTML=Object.entries(views).map(([key,label])=>'<button type="button" data-view="'+key+'" class="'+(view===key?'on':'')+'" aria-pressed="'+(view===key)+'">'+esc(label)+'</button>').join('');
+    const statuses=[...new Set(rows().map(r=>r.status))];
+    $('seg').innerHTML=['',...statuses].map(s=>'<button type="button" data-filter="'+esc(s)+'" class="'+(s===filter?'on':'')+'" aria-pressed="'+(s===filter)+'">'+esc(s||'All')+' '+rows().filter(r=>!s||r.status===s).length+'</button>').join('');
+    $('head').innerHTML='<tr>'+columns[view].map(([label,,kind])=>'<th scope="col"'+(kind==='money'?' class="n"':'')+'>'+esc(label)+'</th>').join('')+'<th scope="col">Details</th></tr>';
+    const matching=matches();
+    page=Math.max(0,Math.min(page,Math.ceil(matching.length/size)-1));
+    const message=view==='candidates'&&!candidates ? (scanBusy?'Scanning…':scanError?'Scan unavailable.':'Scan Now to view overbilling candidates.') :
+      !getSection()||getSection().state==='not_initialized'?'Saved journal unavailable or not initialized.':
+      rows().length?'No matching records.':'No records in this view.';
+    $('rows').innerHTML=visible().map((r,i)=>'<tr>'+columns[view].map(col=>rowCell(r,col,i)).join('')+
+      '<td><button type="button" data-info="'+i+'">View</button></td></tr>').join('')||
+      '<tr><td class="empty-row" colspan="'+(columns[view].length+1)+'">'+esc(message)+'</td></tr>';
+    text('page-info',(matching.length?page*size+1:0)+'–'+Math.min((page+1)*size,matching.length)+' of '+matching.length+' visible matches');
+    $('prev').disabled=page===0;
+    $('next').disabled=(page+1)*size>=matching.length;
+    $('refresh').disabled=historyBusy;
+    $('ref').disabled=scanBusy;
+  }
+  async function read(path, milliseconds) {
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),milliseconds);
+    try {
+      const response=await fetch(path,{method:'GET',credentials:'same-origin',cache:'no-store',
+        headers:{'X-Local-Chat':'1'},signal:controller.signal});
+      if(!response.ok) throw Error('Unavailable');
+      const result=await response.json();
+      if(result.schema_version!==1) throw Error('Unexpected schema');
+      return result;
+    } finally {clearTimeout(timer);}
+  }
+  async function refresh() {
+    if(historyBusy)return;
+    historyBusy=true;historyError=false;snapshot=null;
+    if(view!=='candidates'){filter='';page=0;}
+    render();
+    try {
+      const data=await read('/api/ledgermind/overview',20000);
+      if(historical.some(k=>!Array.isArray(data[k]?.rows))) throw Error('Unexpected journal data');
+      snapshot=data;
+    } catch {historyError=true;snapshot=null;}
+    finally {historyBusy=false;render();}
+  }
+  async function scan() {
+    if(scanBusy)return;
+    view='candidates';filter='';page=0;$('q').value='';
+    scanBusy=true;scanError=false;candidates=null;render();
+    try {
+      const data=await read('/api/ledgermind/candidates',120000);
+      if(!Array.isArray(data.rows)||data.rows.some(r=>r.status!=='Candidate')) throw Error('Unexpected candidate data');
+      candidates=data;
+    } catch {scanError=true;candidates=null;}
+    finally {scanBusy=false;render();}
+  }
+  const line=(label,value)=>'<div class="line"><span>'+esc(label)+'</span><span class="n">'+esc(value)+'</span></div>';
+  function details(r) {
+    if(!r)return;
+    const name=r.supplier||r.supplier_id||r.po||r.batch_id;
+    let body=columns[view].map(([label,key,kind])=>{
+      const value=typeof key==='function'?key(r):r[key];
+      return line(label,kind==='money'?money(value):kind==='time'?stamp(value):kind==='status'?state(r):value);
+    }).join('');
+    if(view==='candidates'){
+      body+=line('AP overbilling (JOD)',money(r.gross_jod))+line('Existing adjustments (JOD)',money(r.adjusted_jod))+
+        line('Balance payable (JOD)',money(r.balance_payable_jod))+
+        '<p class="notice">Invoice reference, supplier identity and exact PO evidence have not been independently reviewed. Candidate only; no debit note can be created from this screen.</p>';
+    } else {
+      body+='<p class="notice">Saved journal only. Not current ERPNext verification or proof of email delivery. No action is authorized by viewing this record.</p>';
+    }
+    $('d').innerHTML='<div class="sh"><h2>'+esc(name)+'</h2></div><div class="sb">'+body+'</div><div class="sf bar"><button id="modal-close" type="button">Close</button></div>';
+    $('modal-close').onclick=()=>$('d').close();
+    $('d').showModal();
+  }
+  function say(message,kind=''){
+    const p=document.createElement('p');p.className=kind;p.textContent=message;
+    $('chat').append(p);$('chat').scrollTop=$('chat').scrollHeight;
+  }
+  function answer(question){
+    const q=question.trim().toLowerCase();
+    if(q==='what is the net potential recovery?'||q==='net potential recovery')
+      return candidates?'The displayed '+candidates.rows.length+' candidates total JOD '+money(candidates.total_potential_jod)+'. This is unapproved potential recovery, not cash recovered.':'Scan Now to load candidate amounts.';
+    if(q==='which is the largest recovery case?'||q==='largest recovery case'){
+      if(!candidates)return 'Scan Now to load the bounded candidate list.';
+      if(!candidates.rows.length)return 'No candidates were returned in the bounded scan.';
+      // Ranked report is sorted descending by recovery, with exclusions only.
+      const r=candidates.rows[0];return r.supplier+' · '+r.po+' · JOD '+money(r.net_jod)+'. Largest in the displayed scan, not across all records.';
+    }
+    if(q==='why are candidates not ready?')
+      return 'The scan checks ranked report rows and excludes recorded PO operations or matching ERPNext references. Exact evidence, supplier and accounting validation and separate approval are required before processing.';
+    if(q==='show processing summary'||q==='processing summary'){
+      const ops=snapshot?.operations;
+      if(!available(ops))return 'Saved operation journal unavailable. Refresh records first.';
+      return ops.submitted_count+' recorded Submitted operations, totaling JOD '+money(ops.submitted_total_jod)+
+        ' in the visible window. See Batches, PO notifications and Recovery history for recorded statuses. This does not confirm current ERPNext status or cash recovery.';
+    }
+    return 'This panel provides fixed read-only summaries of displayed records. Open the full AI chat assistant for other questions or live investigations.';
+  }
+  function ask(question){if(!question.trim())return;say(question,'me');say(answer(question));}
+  function assistant(open){
+    $('ai').hidden=!open;$('fab').hidden=open;
+    if(open){$('box').focus();if(!greeted){greeted=true;say('I can summarize the current scan and saved journals. Choose a question below, or open the full AI chat.');}}
+    else $('fab').focus();
+  }
+  function setTheme(value){
+    const theme=value==='dark'?'dark':'light';document.documentElement.dataset.theme=theme;
+    text('theme',theme==='dark'?'Light mode':'Dark mode');
+    try{localStorage.setItem('theme',theme);}catch{}
+  }
+  try{setTheme(localStorage.getItem('theme'));}catch{setTheme('light');}
+  $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
+  $('views').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&Object.hasOwn(views,b.dataset.view)){view=b.dataset.view;filter='';page=0;$('q').value='';render();}};
+  $('seg').onclick=e=>{const b=e.target.closest('[data-filter]');if(b){filter=b.dataset.filter;page=0;render();}};
+  $('rows').onclick=e=>{const b=e.target.closest('[data-info]');if(b)details(visible()[Number(b.dataset.info)]);};
+  $('q').oninput=()=>{page=0;render();};
+  $('prev').onclick=()=>{page--;render();};$('next').onclick=()=>{page++;render();};
+  $('refresh').onclick=refresh;$('ref').onclick=scan;
+  $('fab').onclick=()=>assistant(true);$('close-ai').onclick=()=>assistant(false);
+  $('expand').onclick=()=>$('ai').classList.toggle('wide');
+  $('ask-form').onsubmit=e=>{e.preventDefault();ask($('box').value);$('box').value='';};
+  document.querySelectorAll('[data-question]').forEach(b=>{b.onclick=()=>ask(b.dataset.question);});
+  render();refresh();
+})();

@@ -24,10 +24,12 @@ from app.databricks.analytics import select_rows
 from app.erpnext.client import ERPNext
 from app.erpnext import poc
 from app.erpnext.debit_note import create_draft, investigate, compare_prices
+from app.ledgermind.dashboard import bp as ledger_dashboard
 
 app = Flask(__name__)
 app.config.update(SECRET_KEY=secrets.token_hex(), SESSION_COOKIE_SAMESITE="Strict",
                   MAX_CONTENT_LENGTH=4096, TRUSTED_HOSTS=["127.0.0.1", "localhost"])
+app.register_blueprint(ledger_dashboard)
 pending = {}
 conversations = {}
 lock = Lock()

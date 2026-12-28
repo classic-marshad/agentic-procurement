@@ -374,3 +374,8 @@ dialog.pdf-dialog{width:min(1200px,calc(100% - 24px));max-width:none;height:min(
 dialog.pdf-dialog[open]{display:flex;flex-direction:column}
 dialog.pdf-dialog .dialog-head{gap:12px;flex:none}
 dialog.pdf-dialog iframe{width:100%;flex:1;min-height:0;border:1px solid var(--line);border-radius:10px;background:#fff}
+
+/* LedgerMind opens separately to preserve pending chat state. */
+.ledger-link{flex:none;color:var(--acc);font-size:12px;font-weight:650;text-decoration:none;border:1px solid var(--line);border-radius:9px;padding:7px 10px;white-space:nowrap}
+.ledger-link:hover{background:var(--acc-soft)}
+@media(max-width:480px){.ledger-link{padding:5px 7px;font-size:11px}.topbar h1{max-width:100%}}
