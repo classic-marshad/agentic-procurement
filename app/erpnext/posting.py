@@ -54,8 +54,9 @@ def payload(case, cfg, supplier):
                             description=f'AP overbilling adjustment for {po}; no goods returned')])
 
 
-def verify_draft(doc, name, case, cfg, supplier):
+def verify_draft(doc, name, case, cfg, supplier, *, submitted=False):
     expected = payload(case, cfg, supplier)
+    expected['docstatus'] = 1 if submitted else 0
     keys = ('company', 'supplier', 'bill_no', 'docstatus', 'is_return', 'update_stock',
             'is_paid', 'update_billed_amount_in_purchase_order',
             'update_billed_amount_in_purchase_receipt', 'disable_rounded_total',
@@ -73,6 +74,9 @@ def verify_draft(doc, name, case, cfg, supplier):
             and number(doc, 'grand_total') == number(doc, 'net_total') == -amount
             and number(doc, 'base_grand_total') == -amount * cfg['rate'],
             'Unexpected posting draft totals.')
+    if submitted:
+        require(number(doc, 'outstanding_amount') == -amount,
+                'Submitted outstanding amount differs from recovery.')
     items = doc.get('items', [])
     require(len(items) == 1, 'Expected one adjustment line.')
     line = items[0]
@@ -84,7 +88,7 @@ def verify_draft(doc, name, case, cfg, supplier):
             'Unexpected posting draft item.')
 
 
-def create(api, po, *, authorized=False):
+def create(api, po, *, authorized=False, on_prepared=None, on_created=None):
     require(authorized is True, 'Explicit authorization required.')
     with _draft_lock:
         cfg = configuration(api)
@@ -94,10 +98,14 @@ def create(api, po, *, authorized=False):
         if supplier is None:
             supplier = api.create_supplier(case['supplier'])
         require(not poc.existing(api, po), 'Existing debit note; duplicate blocked.')
+        if on_prepared is not None:
+            on_prepared(case, cfg, supplier)
         name = None
         try:
             name = api.request('Purchase Invoice', json=payload(case, cfg, supplier))['name']
             require(isinstance(name, str) and bool(name), 'Missing draft reference.')
+            if on_created is not None:
+                on_created(name)
             doc = api.invoice(name)
             verify_draft(doc, name, case, cfg, supplier)
         except Exception as exc:
