@@ -41,17 +41,23 @@ class Operations:
                 raise RuntimeError('Operation state changed; reconcile before continuing.')
 
 
-def process(api, store, po, *, authorized=False):
+def process(api, store, po, *, authorized=False, batch_id=None, before_write=None, before_submit=None):
     if authorized is not True or os.getenv('LEDGERMIND_AUTO_SUBMIT') != '1':
         raise ValueError('Automatic processing is disabled or unauthorized.')
     if not isinstance(po, str) or not re.fullmatch(r'CF25[\w/-]{1,90}', po):
         raise ValueError('Invalid PO reference.')
+    if batch_id is not None and (not isinstance(batch_id, str) or not re.fullmatch(r'[a-f0-9]{32}', batch_id)
+                                 or os.getenv('LEDGERMIND_BATCH_EXECUTE') != '1'
+                                 or not callable(before_write) or not callable(before_submit)):
+        raise ValueError('Batch processing requires authorization and both evidence guards.')
     # Validate local configuration before claiming an operation.
     posting.configuration(api)
     if not store.claim(po):
+        if batch_id is not None:
+            raise ValueError('PO already has a LedgerMind operation; batch attempt blocked.')
         return store.get(po)
     state = 'Preparing'
-    context = {}
+    context = {'batch_id': batch_id} if batch_id is not None else {}
 
     def prepared(case, cfg, supplier):
         nonlocal state
@@ -67,11 +73,13 @@ def process(api, store, po, *, authorized=False):
 
     try:
         result = posting.create(api, po, authorized=True,
-                                on_prepared=prepared, on_created=created)
+                                on_prepared=prepared, on_created=created, before_write=before_write)
         name = result['reference']
         case, cfg, supplier = (context[k] for k in ('case', 'cfg', 'supplier'))
         store.advance(po, state, 'Draft verified')
         state = 'Draft verified'
+        if before_submit is not None:
+            before_submit(case, cfg, supplier, name)
         if posting.configuration(api) != cfg:
             raise ValueError('Accounting configuration changed.')
         doc = api.invoice(name)

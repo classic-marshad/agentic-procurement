@@ -47,15 +47,40 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['inspect', 'reconcile', 'process', 'pdf',
                                            'email-preview', 'email-send', 'email-status',
-                                           'batch-plan', 'batch-inspect'])
-    parser.add_argument('po', nargs='?', help='PO reference, or batch ID for batch-inspect.')
+                                           'batch-plan', 'batch-inspect', 'batch-review', 'batch-execute', 'batch-status'])
+    parser.add_argument('po', nargs='?', help='PO reference, or batch ID for batch actions.')
     parser.add_argument('--limit', type=int, default=None, help='Maximum planned POs (1-20).')
     parser.add_argument('--max-total-jod', help='Required positive JOD cap for batch-plan.')
     parser.add_argument('--scan-limit', type=int, default=None, help='Maximum warehouse rows to scan (up to 150).')
-    parser.add_argument('--confirm', help='Repeat the exact PO to authorize processing or email sending.')
-    parser.add_argument('--approval', help='Email preview approval token.')
+    parser.add_argument('--confirm', help='Repeat the exact PO or batch ID to authorize a write.')
+    parser.add_argument('--approval', help='Email or batch review approval token.')
     parser.add_argument('--workers-stopped', action='store_true')
     args = parser.parse_args()
+    if args.action in ('batch-review', 'batch-execute', 'batch-status'):
+        from app.ledgermind import batches, execution
+        if not args.po or not re.fullmatch(r'[a-f0-9]{32}', args.po):
+            parser.error('A valid batch ID is required.')
+        if any(v is not None for v in (args.limit, args.max_total_jod, args.scan_limit)):
+            parser.error('Batch planning options are only for batch-plan.')
+        if args.action == 'batch-execute' and (args.confirm != args.po or not args.approval):
+            parser.error('Exact batch ID confirmation and current approval token required.')
+        if args.action == 'batch-execute' and not args.workers_stopped:
+            parser.error('Stop other chat and processing workers before batch execution; use --workers-stopped.')
+        try:
+            runs = execution.BatchRuns()
+            if args.action == 'batch-status':
+                result = execution.status(runs, args.po)
+            elif args.action == 'batch-review':
+                result = execution.review_batch(ERPNext(), Operations(), batches.BatchPlans(), runs, args.po)
+            else:
+                result = execution.execute_batch(ERPNext(), Operations(), batches.BatchPlans(), runs, args.po,
+                                                 approval=args.approval, authorized=True)
+        except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
+            parser.exit(1, f'Batch action failed: {exc}\nInspect batch-status and individual PO operations before further action.\n')
+        print(json.dumps(result, indent=2, default=str))
+        if args.action == 'batch-execute' and result['status'] != 'Completed':
+            raise SystemExit(1)
+        return
     if args.action in ('batch-plan', 'batch-inspect'):
         from app.ledgermind import batches
         if args.action == 'batch-plan' and (args.po is not None or args.max_total_jod is None):

@@ -45,9 +45,8 @@ def links(orders):
         return {}
 
 
-def snapshot(api, po):
-    require(enabled() and urlsplit(api.base).hostname in ("localhost", "127.0.0.1", "::1"),
-            "ERPNext standalone POC is limited to the local demo.")
+def source_snapshot(po):
+    """Read and validate the exact Databricks case without checking ERP references."""
     require(re.fullmatch(r"CF25[\w/-]{1,90}", po), "ERPNext POC needs one CF25 PO.")
     rows = get_overbilling_cases.invoke({"po_number": po, "limit": 2})
     require(len(rows) == 1 and rows[0]["po_number"] == po,
@@ -69,12 +68,19 @@ def snapshot(api, po):
             and gross > 0 and adjusted >= 0 and amount > 0
             and abs(gross - adjusted - amount) <= Decimal("0.01"),
             "ERPNext POC blocked. Check quantities, JOD overbilling and debit note adjustments.")
-    require(not api.has_active_source_po(po),
-            "ERPNext already has this PO or an invoice referencing it. Use linked record review.")
-    require(not api.invoices_for_po(po), "ERPNext already has a linked invoice. Use invoice review.")
     return dict(poc=True, po=po, invoice=po, currency="JOD", amount=amount,
                 gross=gross, adjusted=adjusted, supplier=supplier,
                 evidence={k: str(row[k]) if row[k] is not None else "Unavailable" for k in FIELDS})
+
+
+def snapshot(api, po):
+    require(enabled() and urlsplit(api.base).hostname in ("localhost", "127.0.0.1", "::1"),
+            "ERPNext standalone POC is limited to the local demo.")
+    case = source_snapshot(po)
+    require(not api.has_active_source_po(po),
+            "ERPNext already has this PO or an invoice referencing it. Use linked record review.")
+    require(not api.invoices_for_po(po), "ERPNext already has a linked invoice. Use invoice review.")
+    return case
 
 
 def proposal(api, po):

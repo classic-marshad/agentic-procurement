@@ -11,10 +11,15 @@ from app.erpnext.debit_note import _draft_lock, require
 
 
 def configuration(api):
-    require(poc.enabled() and urlsplit(api.base).hostname in
-            ('localhost', '127.0.0.1', '::1'), 'Local POC only.')
     require(os.getenv('LEDGERMIND_POSTING_DRAFTS') == '1',
             'Posting-compatible draft creation is disabled.')
+    return read_configuration(api)
+
+
+def read_configuration(api):
+    """Verify accounting masters without authorizing any draft or submission."""
+    require(poc.enabled() and urlsplit(api.base).hostname in
+            ('localhost', '127.0.0.1', '::1'), 'Local POC only.')
     cfg = dict(company=poc.COMPANY, payable=poc.PAYABLE, item=poc.ITEM,
                adjustment=os.environ['LEDGERMIND_ADJUSTMENT_ACCOUNT'],
                cost_center=os.environ['LEDGERMIND_COST_CENTER'],
@@ -88,13 +93,15 @@ def verify_draft(doc, name, case, cfg, supplier, *, submitted=False):
             'Unexpected posting draft item.')
 
 
-def create(api, po, *, authorized=False, on_prepared=None, on_created=None):
+def create(api, po, *, authorized=False, on_prepared=None, on_created=None, before_write=None):
     require(authorized is True, 'Explicit authorization required.')
     with _draft_lock:
         cfg = configuration(api)
         require(not poc.existing(api, po), 'Existing debit note; duplicate blocked.')
         case = poc.snapshot(api, po)
         supplier = api.supplier_id(case['supplier'])
+        if before_write is not None:
+            before_write(case, cfg, supplier)
         if supplier is None:
             supplier = api.create_supplier(case['supplier'])
         require(not poc.existing(api, po), 'Existing debit note; duplicate blocked.')
