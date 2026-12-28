@@ -1,0 +1,69 @@
+"""Local operator interface. Stop all processing workers before reconciliation."""
+import argparse
+import json
+import re
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+from app.erpnext.client import ERPNext
+from app.erpnext import posting
+from app.ledgermind.workflow import Operations, process
+
+
+def reconcile(api, store, po):
+    if urlsplit(api.base).hostname not in ('localhost', '127.0.0.1', '::1'):
+        raise ValueError('Local ERPNext only.')
+    row = store.get(po)
+    if not row or row['status'] == 'Submitted':
+        return row
+    if not row['evidence']:
+        return row  # Cannot establish identity without saved evidence.
+    ctx = json.loads(row['evidence'])
+    case, cfg, supplier = (ctx[k] for k in ('case', 'cfg', 'supplier'))
+    if case['po'] != po:
+        raise ValueError('Saved PO mismatch.')
+    case['amount'] = Decimal(case['amount'])
+    cfg['rate'] = Decimal(cfg['rate'])
+    matches = api.request('Purchase Invoice', params={
+        'filters': json.dumps([['bill_no', '=', 'POC-' + po], ['docstatus', '!=', 2]]),
+        'fields': json.dumps(['name']), 'limit_page_length': 2})
+    if len(matches) != 1:
+        return row
+    name = matches[0]['name']
+    if row['reference'] and row['reference'] != name:
+        return row
+    doc = api.invoice(name)
+    if doc.get('docstatus') not in (0, 1):
+        return row
+    submitted = doc['docstatus'] == 1
+    posting.verify_draft(doc, name, case, cfg, supplier, submitted=submitted)
+    store.advance(po, row['status'], 'Submitted' if submitted else 'Draft reconciled',
+                  reference=name, error=None if submitted else 'Draft exists; automatic replay blocked.')
+    return store.get(po)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['inspect', 'reconcile', 'process'])
+    parser.add_argument('po')
+    parser.add_argument('--confirm', help='Repeat the exact PO to authorize processing.')
+    parser.add_argument('--workers-stopped', action='store_true')
+    args = parser.parse_args()
+    if not re.fullmatch(r'CF25[\w/-]{1,90}', args.po):
+        parser.error('Invalid PO reference.')
+    if args.action == 'process' and args.confirm != args.po:
+        parser.error('Explicit PO confirmation required.')
+    if args.action == 'reconcile' and not args.workers_stopped:
+        parser.error('Stop all processing workers before reconciliation.')
+    store = Operations()
+    if args.action == 'inspect':
+        result = store.get(args.po)
+    elif args.action == 'reconcile':
+        result = reconcile(ERPNext(), store, args.po)
+    else:
+        result = process(ERPNext(), store, args.po, authorized=True)
+    print(json.dumps(result, indent=2, default=str))
+
+
+if __name__ == '__main__':
+    main()
