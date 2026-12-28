@@ -1,5 +1,5 @@
 'use strict';
-// UI and local quick summaries only. All remote calls are fixed read-only GETs.
+// Read-only scans/history plus one explicit local plan-save POST. No posting or email actions.
 (() => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '—').replace(/[&<>"']/g, c =>
@@ -31,6 +31,19 @@
   let snapshot=null, candidates=null, view='candidates', filter='', page=0, historyBusy=false, scanBusy=false;
   let historyError=false, scanError=false, greeted=false;
   const size=20;
+  const selected=new Set();
+  let planBusy=false, planMessage='', scanExpiry=0;
+  // Integer fils (hundredths of JOD) for the existing two-decimal POC
+  // contract; no floating-point sum or cap comparison.
+  const cents=value=>{
+    const m=/^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
+    return m?BigInt(m[1])*100n+BigInt((m[2]||'').padEnd(2,'0')):null;
+  };
+  const decimal=n=>(n/100n)+'.'+String(n%100n).padStart(2,'0');
+  const selectedRows=()=> (candidates?.rows||[]).filter(r=>selected.has(r.po));
+  const selectedTotal=()=>selectedRows().reduce((total,r)=>total+cents(r.net_jod),0n);
+  const selectable=()=>Boolean(candidates?.scan_id)&&Date.now()<scanExpiry&&!planBusy;
+
   const getSection = () => view === 'candidates' ? candidates : snapshot?.[view];
   const rows = () => getSection()?.rows || [];
   const matches = () => rows().filter(r => (!filter || r.status === filter) &&
@@ -40,6 +53,7 @@
     const issues=[];
     if(historyError) issues.push('Saved journals could not be read. Refresh records to try again.');
     if(scanError) issues.push('Candidate scan unavailable. Check the POC configuration and source connections, then scan again.');
+    if(planMessage) issues.push(planMessage);
     $('notice').hidden=!issues.length; text('notice',issues.join(' '));
   }
   function card(title,value,subtitle,hero=false,progress=null) {
@@ -91,20 +105,32 @@
     $('views').innerHTML=Object.entries(views).map(([key,label])=>'<button type="button" data-view="'+key+'" class="'+(view===key?'on':'')+'" aria-pressed="'+(view===key)+'">'+esc(label)+'</button>').join('');
     const statuses=[...new Set(rows().map(r=>r.status))];
     $('seg').innerHTML=['',...statuses].map(s=>'<button type="button" data-filter="'+esc(s)+'" class="'+(s===filter?'on':'')+'" aria-pressed="'+(s===filter)+'">'+esc(s||'All')+' '+rows().filter(r=>!s||r.status===s).length+'</button>').join('');
-    $('head').innerHTML='<tr>'+columns[view].map(([label,,kind])=>'<th scope="col"'+(kind==='money'?' class="n"':'')+'>'+esc(label)+'</th>').join('')+'<th scope="col">Details</th></tr>';
     const matching=matches();
     page=Math.max(0,Math.min(page,Math.ceil(matching.length/size)-1));
+    const shown=visible(), selectColumn=view==='candidates'&&Boolean(candidates?.scan_id);
+    const checkable=selectColumn&&selectable();
+    const allChecked=shown.length>0&&shown.every(r=>selected.has(r.po));
+    $('head').innerHTML='<tr>'+(selectColumn?'<th class="select-cell" scope="col"><input id="select-page" type="checkbox" aria-label="Select all visible POs"'+(allChecked?' checked':'')+(!checkable||!shown.length?' disabled':'')+'></th>':'')+columns[view].map(([label,,kind])=>'<th scope="col"'+(kind==='money'?' class="n"':'')+'>'+esc(label)+'</th>').join('')+'<th scope="col">Details</th></tr>';
     const message=view==='candidates'&&!candidates ? (scanBusy?'Scanning…':scanError?'Scan unavailable.':'Scan Now to view overbilling candidates.') :
       !getSection()||getSection().state==='not_initialized'?'Saved journal unavailable or not initialized.':
       rows().length?'No matching records.':'No records in this view.';
-    $('rows').innerHTML=visible().map((r,i)=>'<tr>'+columns[view].map(col=>rowCell(r,col,i)).join('')+
+    $('rows').innerHTML=shown.map((r,i)=>'<tr>'+(selectColumn?'<td class="select-cell"><input type="checkbox" data-select="'+i+'" aria-label="Select '+esc(r.po)+'"'+(selected.has(r.po)?' checked':'')+(!checkable?' disabled':'')+'></td>':'')+columns[view].map(col=>rowCell(r,col,i)).join('')+
       '<td><button type="button" data-info="'+i+'">View</button></td></tr>').join('')||
-      '<tr><td class="empty-row" colspan="'+(columns[view].length+1)+'">'+esc(message)+'</td></tr>';
+      '<tr><td class="empty-row" colspan="'+(columns[view].length+1+Number(selectColumn))+'">'+esc(message)+'</td></tr>';
     text('page-info',(matching.length?page*size+1:0)+'–'+Math.min((page+1)*size,matching.length)+' of '+matching.length+' visible matches');
     $('prev').disabled=page===0;
     $('next').disabled=(page+1)*size>=matching.length;
     $('refresh').disabled=historyBusy;
-    $('ref').disabled=scanBusy;
+    $('ref').disabled=scanBusy||planBusy;
+    const selectedCount=selectedRows().length;
+    $('dock').hidden=view!=='candidates'||selectedCount===0;
+    const hiddenCount=selectedCount-shown.filter(r=>selected.has(r.po)).length;
+    text('selection-count',selectedCount+' PO'+(selectedCount===1?'':'s')+' selected'+(hiddenCount?' · '+hiddenCount+' not in current view':''));
+    text('selection-total','JOD '+money(decimal(selectedTotal()))+' potential adjustment');
+    $('plan-selected').disabled=!selectable()||!selectedCount;
+    $('clear-selection').disabled=planBusy;
+    if(selectColumn&&$('select-page')) $('select-page').indeterminate=!allChecked&&shown.some(r=>selected.has(r.po));
+    document.documentElement.dataset.selection=$('dock').hidden?'none':'active';
   }
   async function read(path, milliseconds) {
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),milliseconds);
@@ -130,13 +156,15 @@
     finally {historyBusy=false;render();}
   }
   async function scan() {
-    if(scanBusy)return;
+    if(scanBusy||planBusy)return;
+    selected.clear();scanExpiry=0;planMessage='';
     view='candidates';filter='';page=0;$('q').value='';
     scanBusy=true;scanError=false;candidates=null;render();
     try {
       const data=await read('/api/ledgermind/candidates',120000);
-      if(!Array.isArray(data.rows)||data.rows.some(r=>r.status!=='Candidate')) throw Error('Unexpected candidate data');
-      candidates=data;
+      if(!Array.isArray(data.rows)||data.rows.some(r=>r.status!=='Candidate'||cents(r.net_jod)===null)
+          ||!(/^[a-f0-9]{32}$/.test(data.scan_id))||!Number.isFinite(data.expires_in_seconds)||data.expires_in_seconds<=0) throw Error('Unexpected candidate data');
+      candidates=data;scanExpiry=Date.now()+data.expires_in_seconds*1000;
     } catch {scanError=true;candidates=null;}
     finally {scanBusy=false;render();}
   }
@@ -151,13 +179,69 @@
     if(view==='candidates'){
       body+=line('AP overbilling (JOD)',money(r.gross_jod))+line('Existing adjustments (JOD)',money(r.adjusted_jod))+
         line('Balance payable (JOD)',money(r.balance_payable_jod))+
-        '<p class="notice">Invoice reference, supplier identity and exact PO evidence have not been independently reviewed. Candidate only; no debit note can be created from this screen.</p>';
+        '<p class="notice">Invoice reference, supplier identity and exact PO evidence have not been independently reviewed. Candidate only; select POs to save an unapproved plan. No debit note can be created from this screen.</p>';
     } else {
       body+='<p class="notice">Saved journal only. Not current ERPNext verification or proof of email delivery. No action is authorized by viewing this record.</p>';
     }
     $('d').innerHTML='<div class="sh"><h2>'+esc(name)+'</h2></div><div class="sb">'+body+'</div><div class="sf bar"><button id="modal-close" type="button">Close</button></div>';
     $('modal-close').onclick=()=>$('d').close();
     $('d').showModal();
+  }
+  function openPlan(){
+    if(!selected.size||planBusy)return;
+    if(!selectable()){
+      planMessage='Scan expired or replaced. Scan again before planning.';
+      selected.clear();render();return;
+    }
+    const items=selectedRows(), total=selectedTotal();
+    $('d').innerHTML='<div class="sh"><h2>Plan selected POs</h2></div><div class="sb">'+
+      items.map(r=>line(r.po+' · '+r.supplier,'JOD '+money(r.net_jod))).join('')+
+      line('Selected total','JOD '+money(decimal(total)))+
+      '<label for="plan-cap"><b>Maximum total (JOD)</b></label><input id="plan-cap" class="approval-input" inputmode="decimal" autocomplete="off" maxlength="10" placeholder="Enter maximum amount" />'+
+      '<p class="mute">The entire selection must fit within your cap (up to JOD 1,000,000.00). All selected POs will be revalidated. Saving creates only an unapproved local plan; no debit notes, suppliers, PDFs or emails.</p>'+
+      '<div id="plan-error" class="notice" role="alert" hidden></div></div>'+
+      '<div class="sf bar"><button id="modal-close" type="button">Cancel</button><button id="save-plan" class="p" type="button">Save batch plan</button></div>';
+    $('modal-close').onclick=()=>$('d').close();
+    $('save-plan').onclick=()=>savePlan(items,total);
+    $('d').showModal();
+    $('plan-cap').focus();
+  }
+  async function savePlan(items,total){
+    if(planBusy)return;
+    const error=message=>{$('plan-error').hidden=false;text('plan-error',message);};
+    if(!selectable()){error('Scan expired or replaced. Cancel and scan again.');return;}
+    const raw=$('plan-cap').value.trim();
+    const cap=/^[0-9]{1,7}(?:\.[0-9]{1,2})?$/.test(raw)?cents(raw):null;
+    if(cap===null||cap<=0n||cap>100000000n){error('Enter a positive JOD cap up to 1,000,000.00 with at most two decimal places.');return;}
+    if(cap<total){error('The cap is below the selected total. No request was sent.');return;}
+    const payload={scan_id:candidates.scan_id,selected_pos:items.map(r=>r.po),max_total_jod:decimal(cap)};
+    planBusy=true;planMessage='';$('save-plan').disabled=true;$('modal-close').disabled=true;$('plan-cap').disabled=true;
+    $('plan-error').hidden=false;text('plan-error','Revalidating selected POs and saving the local plan…');
+    render();
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),240000);
+    try{
+      const response=await fetch('/api/ledgermind/plans',{method:'POST',credentials:'same-origin',cache:'no-store',
+        headers:{'X-Local-Chat':'1','Content-Type':'application/json'},body:JSON.stringify(payload),signal:controller.signal});
+      const result=await response.json();
+      if(!response.ok){
+        planMessage=typeof result.error==='string'?result.error:'Plan outcome unavailable. Refresh Batches before scanning again.';
+        return;
+      }
+      if(result.schema_version!==1||result.status!=='Planned'||result.execution_authorized!==false||
+          !/^[a-f0-9]{32}$/.test(result.batch_id)||result.selected_count!==items.length||
+          result.total_potential_recovery_jod!==decimal(total)||result.max_total_jod!==decimal(cap)||
+          !Array.isArray(result.candidates)||result.candidates.length!==items.length||
+          result.candidates.some((r,i)=>r.po!==items[i].po||r.supplier!==items[i].supplier||!['existing','creation_required'].includes(r.supplier_action)||cents(r.amount_jod)!==cents(items[i].net_jod))) throw Error('Unexpected plan result');
+      const setup=result.candidates.filter(r=>r.supplier_action==='creation_required').length;
+      planMessage='Saved unapproved plan '+result.batch_id+' · '+items.length+' POs · JOD '+money(decimal(total))+
+        (setup?' · '+setup+' require supplier setup before batch execution.':'.')+' No debit notes or emails created.';
+      view='batches';filter='';page=0;$('q').value='';
+    }catch{
+      planMessage='Plan outcome could not be confirmed. Refresh Batches to check whether it was saved before scanning again.';
+    }finally{
+      clearTimeout(timer);planBusy=false;selected.clear();candidates=null;scanExpiry=0;
+      $('d').close();render();await refresh();
+    }
   }
   function say(message,kind=''){
     const p=document.createElement('p');p.className=kind;p.textContent=message;
@@ -198,7 +282,23 @@
   $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
   $('views').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&Object.hasOwn(views,b.dataset.view)){view=b.dataset.view;filter='';page=0;$('q').value='';render();}};
   $('seg').onclick=e=>{const b=e.target.closest('[data-filter]');if(b){filter=b.dataset.filter;page=0;render();}};
-  $('rows').onclick=e=>{const b=e.target.closest('[data-info]');if(b)details(visible()[Number(b.dataset.info)]);};
+  $('rows').onclick=e=>{const b=e.target.closest('[data-info]');if(b&&Object.hasOwn(b.dataset,'info')&&!planBusy)details(visible()[Number(b.dataset.info)]);};
+  $('rows').onchange=e=>{
+    const box=e.target.closest('[data-select]');
+    if(!box||view!=='candidates'||!selectable())return;
+    const r=visible()[Number(box.dataset.select)];
+    if(!r)return;
+    if(box.checked)selected.add(r.po);else selected.delete(r.po);
+    render();
+  };
+  $('head').onchange=e=>{
+    if(e.target.id!=='select-page'||view!=='candidates'||!selectable())return;
+    for(const r of visible()){if(e.target.checked)selected.add(r.po);else selected.delete(r.po);}
+    render();
+  };
+  $('clear-selection').onclick=()=>{if(!planBusy){selected.clear();render();}};
+  $('plan-selected').onclick=openPlan;
+  $('d').oncancel=e=>{if(planBusy)e.preventDefault();};
   $('q').oninput=()=>{page=0;render();};
   $('prev').onclick=()=>{page--;render();};$('next').onclick=()=>{page++;render();};
   $('refresh').onclick=refresh;$('ref').onclick=scan;

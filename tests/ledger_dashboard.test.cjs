@@ -13,7 +13,7 @@ const fixture={schema_version:1,generated_utc:'2026-12-28T14:52:34+00:00',operat
 batches:section([{batch_id:'a'.repeat(32),status:'Ready',expired:true,recorded_submitted_count:0,planned_count:2,planned_total_jod:'2970.22',cap_jod:'3000.00'}],{limit:50}),
 notifications:section([{po:'CF25/PO1',reference:'ACC-PINV-2026-00001',status:'Accepted'}]),
 supplier_groups:section([]),recoveries:section([],{state:'not_initialized'})};
-const scanFixture={schema_version:1,state:'available',limit:20,scanned_rows:3,rows:[
+const scanFixture={schema_version:1,scan_id:'b'.repeat(32),expires_in_seconds:900,state:'available',limit:20,scanned_rows:3,rows:[
   {po:'CF25/PO3',supplier:'<img src=x onerror=alert(1)>',status:'Candidate',net_jod:'40.10',po_value_jod:'100.00',invoice_value_jod:'200.00',gross_jod:'50.10',adjusted_jod:'10.00',balance_payable_jod:'0.00'},
   {po:'CF25/PO4',supplier:'Other',status:'Candidate',net_jod:'20.00'}
 ],total_potential_jod:'60.10',generated_utc:'2026-12-28T15:00:00+00:00'};
@@ -29,7 +29,7 @@ async function page(){
     close(){this.open=false;}
   }
   const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element()]));
-  elements['modal-close']=new Element();
+  for(const id of ['modal-close','select-page','plan-cap','plan-error','save-plan']) elements[id]=new Element();
   const root=new Element(),calls=[],responses={
     '/api/ledgermind/overview':{code:200,data:fixture},
     '/api/ledgermind/candidates':{code:200,data:scanFixture}
@@ -38,7 +38,7 @@ async function page(){
   const context={
     document:{getElementById:id=>elements[id],documentElement:root,createElement:()=>new Element(),querySelectorAll:()=>[]},
     localStorage:{getItem:()=>theme,setItem:(_,v)=>{theme=v;}},
-    fetch:async(url,options)=>{calls.push({url,options});const response=responses[url];return {ok:response?.code===200,json:async()=>response.data};},
+    fetch:async(url,options)=>{calls.push({url,options});const response=responses[url];return {ok:response?.code>=200&&response?.code<300,json:async()=>response.data};},
     AbortController,setTimeout,clearTimeout
   };
   vm.runInNewContext(script,context);
@@ -47,6 +47,10 @@ async function page(){
   return {elements,root,calls,responses,tab:key=>elements.views.onclick(event('view',key)),
     filter:key=>elements.seg.onclick(event('filter',key)),search:value=>{elements.q.value=value;elements.q.oninput();},
     row:i=>elements.rows.onclick(event('info',String(i))),scan:()=>elements.ref.onclick(),refresh:()=>elements.refresh.onclick(),
+    choose:(i,checked=true)=>elements.rows.onchange({target:{closest:()=>({dataset:{select:String(i)},checked})}}),
+    choosePage:(checked=true)=>elements.head.onchange({target:{id:'select-page',checked}}),
+    plan:()=>elements['plan-selected'].onclick(),
+    save:cap=>{elements['plan-cap'].value=cap;return elements['save-plan'].onclick();},
     theme:()=>theme,ask:q=>{elements.box.value=q;elements['ask-form'].onsubmit({preventDefault(){}});}};
 }
 test('initial view loads history only; no fake candidate totals',async()=>{
@@ -120,4 +124,70 @@ test('theme toggle persists shared preference',async()=>{
   const p=await page();p.elements.theme.onclick();
   assert.equal(p.root.dataset.theme,'dark');assert.equal(p.theme(),'dark');
   p.elements.theme.onclick();assert.equal(p.root.dataset.theme,'light');
+});
+
+test('exact selection dock shows integer-cent total and filtered hidden selections',async()=>{
+  const p=await page(),e=p.elements;
+  await p.scan();assert.equal(e.dock.hidden,true);
+  p.choosePage();assert.equal(e.dock.hidden,false);
+  assert.match(e['selection-count'].textContent,/2 POs selected/);
+  assert.match(e['selection-total'].textContent,/60\.10/);
+  p.search('CF25/PO4');
+  assert.match(e['selection-count'].textContent,/1 not in current view/);
+  p.choose(0,false);assert.match(e['selection-total'].textContent,/40\.10/);
+  p.tab('batches');assert.equal(e.dock.hidden,true);assert.doesNotMatch(e.rows.innerHTML,/data-select/);
+  p.tab('candidates');assert.equal(e.dock.hidden,false);
+  e['clear-selection'].onclick();assert.equal(e.dock.hidden,true);
+  assert.equal(p.calls.length,2);
+});
+test('review selection and cap, cancel or reject inadequate cap without POST',async()=>{
+  const p=await page(),e=p.elements;
+  await p.scan();p.choose(0);p.plan();
+  assert.match(e.d.innerHTML,/Plan selected POs/);
+  assert.match(e.d.innerHTML,/CF25\/PO3/);
+  assert.doesNotMatch(e.d.innerHTML,/<img src=x/);
+  assert.equal(p.calls.length,2);
+  await p.save('40.09');
+  assert.match(e['plan-error'].textContent,/below the selected total/);
+  await p.save('1000000.01');
+  assert.match(e['plan-error'].textContent,/positive JOD cap/);
+  assert.equal(p.calls.length,2);
+  e['modal-close'].onclick();assert.equal(e.d.open,false);
+  assert.equal(e.dock.hidden,false);
+});
+test('save exact selected POs only after explicit confirmation, refresh history',async()=>{
+  const p=await page(),e=p.elements;
+  await p.scan();p.choosePage();p.plan();
+  p.responses['/api/ledgermind/plans']={code:201,data:{schema_version:1,batch_id:'c'.repeat(32),
+    status:'Planned',execution_authorized:false,selected_count:2,max_total_jod:'100.00',
+    total_potential_recovery_jod:'60.10',candidates:scanFixture.rows.map(r=>({
+      po:r.po,supplier:r.supplier,supplier_action:'existing',amount_jod:r.net_jod}))}};
+  await p.save('100');
+  const post=p.calls.filter(c=>c.options.method==='POST');
+  assert.equal(post.length,1);
+  assert.equal(post[0].url,'/api/ledgermind/plans');
+  assert.equal(post[0].options.headers['X-Local-Chat'],'1');
+  assert.deepEqual(JSON.parse(post[0].options.body),{scan_id:'b'.repeat(32),
+    selected_pos:['CF25/PO3','CF25/PO4'],max_total_jod:'100.00'});
+  assert.equal(e['view-title'].textContent,'Batches');
+  assert.match(e.notice.textContent,/Saved unapproved plan/);
+  assert.match(e.notice.textContent,/No debit notes or emails created/);
+  assert.equal(e.dock.hidden,true);
+  assert.equal(p.calls.at(-1).url,'/api/ledgermind/overview');
+});
+test('changed evidence or uncertain save clears selection and never replays',async()=>{
+  const p=await page(),e=p.elements;
+  await p.scan();p.choose(0);p.plan();
+  p.responses['/api/ledgermind/plans']={code:409,data:{error:'Selected source evidence changed. Scan again.'}};
+  await p.save('100');
+  assert.match(e.notice.textContent,/evidence changed/);
+  assert.equal(e.d.open,false);assert.equal(e.dock.hidden,true);
+  p.plan();assert.equal(e.d.open,false);
+  assert.equal(p.calls.filter(c=>c.options.method==='POST').length,1);
+});
+test('rescan clears previous selection',async()=>{
+  const p=await page(),e=p.elements;
+  await p.scan();p.choosePage();assert.equal(e.dock.hidden,false);
+  await p.scan();assert.equal(e.dock.hidden,true);
+  assert.doesNotMatch(e.rows.innerHTML,/ checked/);
 });

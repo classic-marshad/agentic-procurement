@@ -1,13 +1,14 @@
-"""Read-only local journal overview and explicitly triggered candidate scan.
+"""Local journal overview, explicit candidate scan and unapproved selected batch plan.
 
 The overview has no ERP/warehouse calls. The separate scan reads the ranked
 warehouse report and exact ERPNext references, but cannot authorize writes.
 
-Do not instantiate the write-capable journal stores here: their constructors
-create databases/tables. Each existing database is read in a separate SQLite
-read transaction. The result is historical, not a cross-database snapshot.
+Overview and scan never instantiate write-capable journal stores. Each existing
+database is read in a separate SQLite read transaction. The overview is historical,
+not a cross-database snapshot. Only an explicit validated plan POST saves a plan.
 """
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -16,12 +17,13 @@ from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from time import time
+from time import time, monotonic
 from threading import Lock
 
 from flask import Blueprint, current_app, request, session
 
 from app.erpnext.client import ERPNext
+from app.erpnext import poc
 from app.ledgermind import batches, documents, execution
 
 INSTANCE_DIRECTORY = Path('instance')
@@ -29,6 +31,14 @@ LIMIT = 100
 BATCH_LIMIT = 50
 CANDIDATE_LIMIT = 20
 _scan_lock = Lock()
+SCAN_TTL = 900
+MAX_SCAN_SESSIONS = 64
+# Bounded process-local server-side scan evidence, never in the session cookie.
+_scans = {}
+WRITE_FLAGS = ('LEDGERMIND_POSTING_DRAFTS', 'LEDGERMIND_AUTO_SUBMIT',
+               'LEDGERMIND_BATCH_EXECUTE', 'LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')
+DISPLAY_FIELDS = ('po_total_value_JOD', 'invoice_value_JOD', 'overbilled_JOD',
+                  'debit_note_already_raised_JOD', 'balance_payable_JOD')
 OPERATION_STATES = {'Preparing', 'Creating', 'Draft received', 'Draft verified',
                     'Draft reconciled', 'Submitting', 'Submitted', 'Unconfirmed'}
 RUN_STATES = {'Ready', 'Running', 'Completed', 'Stopped'}
@@ -253,7 +263,7 @@ def _display_money(value):
     return str(amount.quantize(Decimal('0.01')))
 
 
-def scan_candidates(api, directory=None):
+def scan_candidates(api, directory=None, *, evidence=None):
     """Fixed top-20 source rows. No plan, claim, write, or readiness decision."""
     execution._local(api)
     root = INSTANCE_DIRECTORY if directory is None else Path(directory)
@@ -291,6 +301,11 @@ def scan_candidates(api, directory=None):
     newly_claimed = _claimed_pos(root, {row['po'] for row in selected})
     skipped['existing_operation'] += len(newly_claimed)
     selected = [row for row in selected if row['po'] not in newly_claimed]
+    if evidence is not None:
+        kept = {row['po'] for row in selected}
+        for po, row in zip(identities, rows):
+            if po in kept:
+                evidence[po] = {key: row[key] for key in (*poc.FIELDS, *DISPLAY_FIELDS) if key in row}
     total = sum((_amount(row['net_jod']) for row in selected), Decimal('0.00'))
     return dict(schema_version=1, state='available', limit=CANDIDATE_LIMIT,
                 scanned_rows=len(rows), rows=selected, total_potential_jod=str(total),
@@ -307,12 +322,142 @@ def api_candidates():
     if not _scan_lock.acquire(blocking=False):
         return {'error': 'A candidate scan is already running. Try again later.'}, 429
     try:
-        return scan_candidates(ERPNext())
+        sid = session['sid']
+        _scans.pop(sid, None)
+        for key in list(_scans):
+            if _scans[key]['expires'] <= monotonic():
+                del _scans[key]
+        api = ERPNext()
+        evidence = {}
+        result = scan_candidates(api, evidence=evidence)
+        while len(_scans) >= MAX_SCAN_SESSIONS:
+            del _scans[next(iter(_scans))]
+        scan_id = secrets.token_hex(16)
+        _scans[sid] = dict(scan_id=scan_id, expires=monotonic()+SCAN_TTL,
+                           base=api.base, evidence=evidence, scanned_rows=result['scanned_rows'])
+        return dict(result, scan_id=scan_id, expires_in_seconds=SCAN_TTL)
     except Exception:
         # Remote failures, malformed data and inaccessible local journals all
         # block the scan; never expose raw response/credential/SQL information.
         return {'error': 'Could not scan or verify candidate references. '
                          'Check the local POC configuration and source connections.'}, 503
+    finally:
+        _scan_lock.release()
+
+
+class PlanConflict(ValueError):
+    """Controlled conflict message with no remote error details."""
+
+
+def _planning_flags():
+    if any(os.getenv(key, '0') != '0' for key in WRITE_FLAGS):
+        raise PlanConflict('Disable all five LedgerMind write flags before planning.')
+
+
+def _selected_plan(api, scan, selected, cap, root):
+    """Validate the exact requested set; never substitute or partially save."""
+    _planning_flags()
+    execution._local(api)
+    if api.base != scan['base']:
+        raise PlanConflict('ERPNext instance changed. Scan again.')
+    evidence = scan['evidence']
+    total = sum((_amount(evidence[po]['net_potential_recovery_JOD']) for po in selected), Decimal('0.00'))
+    if total > cap:
+        raise PlanConflict('Selected total exceeds the JOD cap. No plan saved.')
+    identities = set(selected)
+    if _claimed_pos(root, identities):
+        raise PlanConflict('A selected PO already has an operation. Scan again.')
+    items = []
+    for po in selected:
+        if batches.active_reference(api, po):
+            raise PlanConflict('A selected PO has an ERPNext reference. Scan again.')
+        report = {}
+        try:
+            case = poc.snapshot(api, po, report=report)
+        except ValueError as exc:
+            if str(exc).startswith(batches._SNAPSHOT_BLOCKS):
+                raise PlanConflict('A selected PO is no longer eligible. Scan again.') from exc
+            raise
+        row = evidence[po]
+        amount = _amount(row['net_potential_recovery_JOD'])
+        if (case.get('po') != po or case.get('currency') != 'JOD' or case.get('poc') is not True
+                or not batches._same_evidence(row, case) or _amount(case['amount']) != amount
+                or any(key not in row or key not in report or
+                       _display_money(row[key]) != _display_money(report[key]) for key in DISPLAY_FIELDS)):
+            raise PlanConflict('Selected source evidence changed or is incomplete. Scan again.')
+        try:
+            supplier_id = api.supplier_id(case['supplier'])
+        except ValueError as exc:
+            if str(exc).startswith(batches._SUPPLIER_BLOCKS):
+                raise PlanConflict('A selected supplier is not eligible. No plan saved.') from exc
+            raise
+        if supplier_id is not None and (not isinstance(supplier_id, str) or not supplier_id.strip()):
+            raise ValueError('Unexpected supplier lookup response.')
+        items.append(dict(po=po, supplier=case['supplier'], supplier_id=supplier_id,
+                          supplier_action='existing' if supplier_id else 'creation_required',
+                          amount_jod=str(amount), case=case))
+    # Recheck all identities, including POs validated earlier in this loop.
+    if any(batches.active_reference(api, po) for po in selected) or _claimed_pos(root, identities):
+        raise PlanConflict('A reference or operation appeared during planning. Scan again.')
+    _planning_flags()
+    plan = dict(schema_version=1, batch_id=secrets.token_hex(16),
+                created_utc=datetime.now(timezone.utc).isoformat(), status='Planned',
+                execution_authorized=False, source='Databricks + local ERPNext',
+                erpnext_base=api.base, currency='JOD', requested_count=len(selected),
+                selected_count=len(items), scanned_rows=scan['scanned_rows'], scan_limit=CANDIDATE_LIMIT,
+                selection_mode='dashboard_exact_selection', stop_reason='selected_count_reached',
+                max_total_jod=str(cap), total_potential_recovery_jod=str(total),
+                remaining_cap_jod=str(cap-total), skipped=[], skipped_counts={}, candidates=items,
+                note='Exact dashboard selection revalidated before saving. No reservation, supplier creation, posting, PDF or email. '
+                     'Separate review and authorization required. Amounts are potential adjustments, not realized recovery.')
+    # Initialize only after every check succeeds. The immutable CLI plan format
+    # and database are shared; no operation or notification journal is written.
+    return batches.BatchPlans(root / 'ledgermind-batches.sqlite3').save(plan)
+
+
+@bp.post('/api/ledgermind/plans')
+def api_plan():
+    if not session.get('sid') or request.headers.get('X-Local-Chat') != '1':
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    data = request.get_json(silent=True)
+    if (not isinstance(data, dict) or set(data) != {'scan_id', 'selected_pos', 'max_total_jod'}
+            or not isinstance(data['scan_id'], str) or not re.fullmatch(r'[a-f0-9]{32}', data['scan_id'])
+            or not isinstance(data['selected_pos'], list)
+            or not isinstance(data['max_total_jod'], str)
+            or not re.fullmatch(r'[0-9]{1,7}(?:\.[0-9]{1,2})?', data['max_total_jod'])):
+        return {'error': 'Provide the current scan, exact selected POs and a positive JOD cap.'}, 400
+    selected = data['selected_pos']
+    try:
+        cap = batches._limits(len(selected), data['max_total_jod'], CANDIDATE_LIMIT)
+        if len({_po(po) for po in selected}) != len(selected):
+            raise ValueError('Duplicate selected PO.')
+    except (ValueError, TypeError):
+        return {'error': 'Choose 1–20 distinct valid POs and a cap up to JOD 1,000,000.00.'}, 400
+    if not _scan_lock.acquire(blocking=False):
+        return {'error': 'A scan or planning request is already running. Refresh records before trying again.'}, 429
+    try:
+        sid = session['sid']
+        scan = _scans.get(sid)
+        if (not scan or scan['expires'] <= monotonic() or
+                not secrets.compare_digest(scan['scan_id'], data['scan_id'])):
+            raise PlanConflict('Scan expired, already used or replaced. Scan again.')
+        if any(po not in scan['evidence'] for po in selected):
+            raise PlanConflict('Selected POs must belong to the current scan.')
+        _planning_flags()
+        # Single attempt per scan, including errors. If a response is lost,
+        # inspect Batches before rescanning; never automatically replay a save.
+        del _scans[sid]
+        plan = _selected_plan(ERPNext(), scan, selected, cap, INSTANCE_DIRECTORY)
+        return dict(schema_version=1, batch_id=plan['batch_id'], status='Planned',
+                    execution_authorized=False, selected_count=plan['selected_count'],
+                    max_total_jod=plan['max_total_jod'],
+                    total_potential_recovery_jod=plan['total_potential_recovery_jod'],
+                    candidates=[{key: item[key] for key in ('po', 'supplier', 'supplier_action', 'amount_jod')}
+                                for item in plan['candidates']]), 201
+    except PlanConflict as exc:
+        return {'error': str(exc)}, 409
+    except Exception:
+        return {'error': 'Plan save or validation could not be confirmed. Refresh Batches to check for a saved plan before scanning again.'}, 503
     finally:
         _scan_lock.release()
 

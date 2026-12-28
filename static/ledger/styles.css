@@ -1141,7 +1141,7 @@ progress.track::-moz-progress-bar { background: var(--teal); border-radius: 5px;
 #fab span { max-width: 160px; margin-left: 8px; }
 #view-title { overflow-wrap: anywhere; }
 @media (min-width: 700px) {
-  /* No checkbox column is present until selection and approval are implemented. */
+  /* Keep the first columns in the normal table flow in every view. */
   tbody tr > :nth-child(1), tbody tr > :nth-child(2) {
     position: static; width: auto; min-width: 0; left: auto; box-shadow: none;
   }
@@ -1160,4 +1160,18 @@ progress.track::-moz-progress-bar { background: var(--teal); border-radius: 5px;
   .hero b { font-size: 32px; }
   .view-tabs button { font-size: 12px; }
   #ai .chips { grid-template-columns: 1fr 1fr; }
+}
+
+
+/* Restore the supplied selection dock without changing the dashboard layout. */
+.select-cell { width: 42px; min-width: 42px; text-align: center; }
+.select-cell input { cursor: pointer; margin: 0; vertical-align: middle; }
+#dock { width: min(620px, calc(100% - 28px)); flex-wrap: wrap; }
+#selection-total { font-size: 13px; color: #e1f5ec; }
+[data-selection="active"] #fab { bottom: calc(116px + env(safe-area-inset-bottom, 0px)); }
+[data-selection="active"] main.wrap { padding-bottom: 180px; }
+#plan-cap { background: var(--card); color: var(--ink); }
+@media (max-width: 600px) {
+  #dock .grow { flex-basis: 100%; }
+  [data-selection="active"] #fab { bottom: calc(160px + env(safe-area-inset-bottom, 0px)); }
 }

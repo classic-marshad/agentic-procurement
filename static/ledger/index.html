@@ -7,7 +7,7 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <title>LedgerMind | Recovery overview</title>
-    <link rel="stylesheet" href="/static/ledger/styles.css?v=4a2" />
+    <link rel="stylesheet" href="/static/ledger/styles.css?v=4b1" />
 
   </head>
   <body>
@@ -94,6 +94,14 @@
         </div>
       </section>
     </main>
+    <div id="dock" class="bar" hidden aria-label="Batch selection">
+      <div class="grow">
+        <b id="selection-count"></b>
+        <div id="selection-total"></div>
+      </div>
+      <button id="clear-selection" type="button">Clear</button>
+      <button id="plan-selected" class="p" type="button">Plan Selected</button>
+    </div>
     <aside id="ai" class="card" hidden aria-label="AI Assistant">
       <div class="ch">
         <span class="orb"
@@ -172,6 +180,6 @@
       ><span>Ask LedgerMind</span>
     </button>
     <dialog id="d" aria-label="Case details"></dialog>
-    <script src="/static/ledger/app.js?v=4a2"></script>
+    <script src="/static/ledger/app.js?v=4b1"></script>
   </body>
 </html>
