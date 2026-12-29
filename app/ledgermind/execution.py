@@ -15,7 +15,7 @@ from time import time
 from urllib.parse import urlsplit
 
 from app.erpnext import fields, poc, posting
-from app.ledgermind import batches, workflow
+from app.ledgermind import batches, flags, workflow
 
 
 APPROVAL_SECONDS = 900
@@ -245,10 +245,10 @@ def review_batch(api, operations, plans, runs, batch_id, *, expected=None):
 
 
 def execute_batch(api, operations, plans, runs, batch_id, *, approval, authorized=False):
-    if authorized is not True or any(os.getenv(k) != '1' for k in
+    if authorized is not True or any(flags.get(k) != '1' for k in
             ('LEDGERMIND_BATCH_EXECUTE', 'LEDGERMIND_POSTING_DRAFTS', 'LEDGERMIND_AUTO_SUBMIT')):
         raise ValueError('Batch execution requires explicit authorization and all three posting flags.')
-    if any(os.getenv(key, '0') != '0' for key in ('LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')):
+    if any(flags.get(key, '0') != '0' for key in ('LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')):
         raise ValueError('Keep email sending disabled during batch execution.')
     if not isinstance(approval, str) or not re.fullmatch(r'[a-f0-9]{64}', approval):
         raise ValueError('A current batch review approval token is required.')

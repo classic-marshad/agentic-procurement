@@ -8,6 +8,8 @@ from urllib.parse import quote, urlsplit
 import requests
 from dotenv import load_dotenv
 
+from app.ledgermind import flags
+
 
 class ERPNext:
     def __init__(self):
@@ -75,7 +77,7 @@ class ERPNext:
         if (
             authorized is not True
             or os.getenv("ERPNEXT_LOCAL_POC") != "1"
-            or os.getenv("LEDGERMIND_AUTO_SUBMIT") != "1"
+            or flags.get("LEDGERMIND_AUTO_SUBMIT") != "1"
             or urlsplit(self.base).hostname not in ("localhost", "127.0.0.1", "::1")
         ):
             raise ValueError("Local automatic submission is not authorized.")

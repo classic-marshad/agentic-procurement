@@ -1187,3 +1187,5 @@ progress.track::-moz-progress-bar { background: var(--teal); border-radius: 5px;
 /* Dedicated posting mode intentionally excludes the legacy chat interface. */
 [data-execution-mode="dedicated"] a.button-link[href="/"],
 [data-execution-mode="dedicated"] a.full-chat[href="/"] { display: none; }
+
+#process-all[hidden], #show-progress[hidden], #process-selected[hidden], #plan-selected[hidden] { display: none; }

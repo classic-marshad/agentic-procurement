@@ -51,7 +51,15 @@ def source_snapshot(po, *, report=None):
     rows = get_overbilling_cases.invoke({"po_number": po, "limit": 2})
     require(len(rows) == 1 and rows[0]["po_number"] == po,
             "ERPNext POC requires one current overbilling row for the selected PO.")
-    row = rows[0]
+    case = case_from_row(po, rows[0])
+    if report is not None:
+        # Optional caller-owned copy of the very same exact report row.
+        report.update({**rows[0], "supplier_name": case["supplier"]})
+    return case
+
+
+def case_from_row(po, row):
+    """Eligibility rules for one warehouse report row."""
     supplier = (row.get("supplier_name") or "").strip()
     require(supplier.casefold() not in ("", "unknown", "n/a", "none", "null", "unavailable", "-")
             and len(supplier) <= 140 and supplier.isprintable(),
@@ -68,9 +76,6 @@ def source_snapshot(po, *, report=None):
             and gross > 0 and adjusted >= 0 and amount > 0
             and abs(gross - adjusted - amount) <= Decimal("0.01"),
             "ERPNext POC blocked. Check quantities, JOD overbilling and debit note adjustments.")
-    if report is not None:
-        # Optional caller-owned copy of the very same exact report row.
-        report.update(row)
     return dict(poc=True, po=po, invoice=po, currency="JOD", amount=amount,
                 gross=gross, adjusted=adjusted, supplier=supplier,
                 evidence={k: str(row[k]) if row[k] is not None else "Unavailable" for k in FIELDS})

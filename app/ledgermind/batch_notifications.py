@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from time import time
 
-from app.ledgermind import batches, documents, execution, notifications as n
+from app.ledgermind import batches, documents, execution, flags, notifications as n
 
 DIRECTORY = Path('instance/ledgermind/batch-email-previews')
 MAX_TOTAL_BYTES = 2 * 1024 * 1024
@@ -33,10 +33,10 @@ def _supplier_id(value):
 
 
 def _flags(*, sending):
-    if any(os.getenv(k, '0') != '0' for k in POSTING_FLAGS):
+    if any(flags.get(k, '0') != '0' for k in POSTING_FLAGS):
         raise ValueError('Keep all posting flags disabled during batch notification.')
     expected = '1' if sending else '0'
-    if any(os.getenv(k, '0') != expected for k in ('LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')):
+    if any(flags.get(k, '0') != expected for k in ('LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')):
         raise ValueError('Batch email requires both email flags enabled for send and disabled for preview.')
 
 

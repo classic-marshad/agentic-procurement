@@ -24,7 +24,7 @@ from flask import Blueprint, current_app, request, session
 
 from app.erpnext.client import ERPNext
 from app.erpnext import poc
-from app.ledgermind import batches, documents, execution, workflow
+from app.ledgermind import auto, batches, documents, execution, workflow
 
 INSTANCE_DIRECTORY = Path('instance')
 LIMIT = 100
@@ -787,9 +787,65 @@ def api_overview():
     if not session.get('sid') or request.headers.get('X-Local-Chat') != '1':
         return {'error': 'Open the local LedgerMind dashboard first.'}, 403
     try:
-        return dict(overview(), execution_mode=_ui_mode(), execution_enabled=_execution_enabled())
+        return dict(overview(), execution_mode=_ui_mode(), execution_enabled=_execution_enabled(),
+                    auto_process=auto.enabled())
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
             InvalidOperation, OverflowError):
         # Never send raw SQL, local paths, payloads, tokens or exception details.
         return {'error': 'Saved journal data could not be read or validated. '
                          'Check the local files or try refreshing; no changes were made.'}, 503
+
+
+def _local_session():
+    return (session.get('sid') and request.headers.get('X-Local-Chat') == '1'
+            and request.remote_addr in ('127.0.0.1', '::1'))
+
+
+@bp.get('/api/ledgermind/eligible')
+def api_eligible():
+    """Every eligible PO in the warehouse report, for review before processing."""
+    if not _local_session():
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    if not auto.enabled():
+        return {'error': 'Set LEDGERMIND_UI_PROCESS=1 and keep the write flags at 0.'}, 409
+    if not _scan_lock.acquire(blocking=False):
+        return {'error': 'A scan or processing job is already running.'}, 429
+    try:
+        return auto.list_eligible(ERPNext(), INSTANCE_DIRECTORY, session['sid'])
+    except Exception:
+        current_app.logger.exception('Eligible PO listing failed')
+        return {'error': 'Could not list eligible POs. Check the server log, ERPNext and Databricks.'}, 503
+    finally:
+        _scan_lock.release()
+
+
+@bp.post('/api/ledgermind/process')
+def api_process():
+    if not _local_session():
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    if not auto.enabled():
+        return {'error': 'Set LEDGERMIND_UI_PROCESS=1 and keep the write flags at 0.'}, 409
+    request.max_content_length = 256 * 1024
+    data = request.get_json(silent=True)
+    if not _scan_lock.acquire(blocking=False):
+        return {'error': 'A scan or processing job is already running.'}, 429
+    started = False
+    try:
+        job = auto.start(ERPNext(), INSTANCE_DIRECTORY, session['sid'], data, release=_scan_lock.release)
+        started = True
+        return job, 202
+    except auto.Rejected as exc:
+        return {'error': str(exc)}, 409
+    except Exception:
+        current_app.logger.exception('Processing could not start')
+        return {'error': 'Processing did not start. Check the server log and local configuration.'}, 503
+    finally:
+        if not started:
+            _scan_lock.release()
+
+
+@bp.get('/api/ledgermind/process')
+def api_process_status():
+    if not _local_session():
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    return auto.status()

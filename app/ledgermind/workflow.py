@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from app.erpnext import posting
+from app.ledgermind import flags
 
 
 class Operations:
@@ -42,12 +43,12 @@ class Operations:
 
 
 def process(api, store, po, *, authorized=False, batch_id=None, before_write=None, before_submit=None):
-    if authorized is not True or os.getenv('LEDGERMIND_AUTO_SUBMIT') != '1':
+    if authorized is not True or flags.get('LEDGERMIND_AUTO_SUBMIT') != '1':
         raise ValueError('Automatic processing is disabled or unauthorized.')
     if not isinstance(po, str) or not re.fullmatch(r'CF25[\w/-]{1,90}', po):
         raise ValueError('Invalid PO reference.')
     if batch_id is not None and (not isinstance(batch_id, str) or not re.fullmatch(r'[a-f0-9]{32}', batch_id)
-                                 or os.getenv('LEDGERMIND_BATCH_EXECUTE') != '1'
+                                 or flags.get('LEDGERMIND_BATCH_EXECUTE') != '1'
                                  or not callable(before_write) or not callable(before_submit)):
         raise ValueError('Batch processing requires authorization and both evidence guards.')
     # Validate local configuration before claiming an operation.

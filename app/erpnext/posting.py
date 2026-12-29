@@ -8,10 +8,11 @@ from urllib.parse import quote, urlsplit
 
 from app.erpnext import fields, poc
 from app.erpnext.debit_note import _draft_lock, require
+from app.ledgermind import flags
 
 
 def configuration(api):
-    require(os.getenv('LEDGERMIND_POSTING_DRAFTS') == '1',
+    require(flags.get('LEDGERMIND_POSTING_DRAFTS') == '1',
             'Posting-compatible draft creation is disabled.')
     return read_configuration(api)
 
