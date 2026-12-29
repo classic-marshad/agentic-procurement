@@ -1,0 +1,160 @@
+/* Desktop presentation layer. Remove this file's <link> to get the old look. */
+.wrap{max-width:1360px}
+.top{background:linear-gradient(105deg,#043a2c,#064e3b 55%,#07704f);color:#fff;border:0;position:relative;overflow:hidden}
+.top::after{content:"";position:absolute;inset:auto 0 0;height:2px;background:linear-gradient(90deg,transparent,#6ee7b7,transparent) 0 0/40% 100% no-repeat;animation:sweep 7s ease-in-out infinite}
+.top .wrap{padding-block:9px}
+.top .mute{color:#c9f2e1;font-size:12px}
+.top svg rect{fill:#ffffff1f}
+.top .button-link,.top button{background:#ffffff12;border-color:#ffffff30;color:#fff;min-height:36px;padding-block:6px}
+main.wrap{padding-top:16px}
+h1{font-size:25px}
+#checked{font-size:13px}
+main>.bar button{min-height:38px}
+/* one clear primary action; processing is deliberately distinct */
+#ref{box-shadow:0 8px 20px -10px var(--primary)}
+#process-all{background:var(--card);color:var(--ink);border:1.5px solid var(--gold)}
+.kpi{grid-template-columns:1.8fr repeat(3,1fr);margin:14px 0 8px;gap:12px}
+.k{padding:13px 18px;position:relative;overflow:hidden;transition:transform .25s,box-shadow .25s;animation:lift .5s cubic-bezier(.2,.8,.2,1) backwards}
+.k:nth-child(2){animation-delay:.07s}.k:nth-child(3){animation-delay:.14s}.k:nth-child(4){animation-delay:.21s}
+.kpi.seen .k{animation:none}
+.k:hover{transform:translateY(-3px);box-shadow:0 18px 32px -20px #064e3b80}
+.k b{font-size:26px;margin:2px 0}
+.k .mute{font-size:12px}
+.k.hero b{font-size:40px}
+.k.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 35%,#ffffff24 50%,transparent 65%);translate:-100% 0;animation:shine 1.4s .4s ease-out}
+.kpi.seen .hero::after{animation:none}
+.kpi.counted .hero{animation:glow 1.1s ease-out}
+.overview-note{margin-bottom:8px;font-size:12px}
+.view-tabs{display:inline-flex;gap:2px;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.view-tabs button{border:0;min-height:32px}
+.tools{flex-wrap:nowrap;padding:9px 14px}
+.search{flex:1 1 auto;border-width:1px;transition:box-shadow .25s}
+.search input{min-height:36px;font-size:14px}
+.seg{flex-wrap:nowrap}
+th,td{padding:10px}
+thead th{background:color-mix(in srgb,var(--primary) 5%,var(--card))}
+tbody tr{transition:background .2s}
+tbody td:first-child{transition:box-shadow .2s}
+tbody tr:hover td:first-child{box-shadow:inset 3px 0 var(--primary)}
+tbody tr:has(input:checked){background:var(--soft)}
+.who .av{transition:transform .25s}
+tr:hover .av{transform:scale(1.1) rotate(-4deg)}
+.scroll{max-height:max(360px,calc(100dvh - 380px))}
+#rows.enter tr{animation:row .45s cubic-bezier(.2,.8,.2,1) backwards}
+#rows.enter tr:nth-child(2){animation-delay:.04s}#rows.enter tr:nth-child(3){animation-delay:.08s}#rows.enter tr:nth-child(4){animation-delay:.12s}#rows.enter tr:nth-child(5){animation-delay:.16s}#rows.enter tr:nth-child(6){animation-delay:.2s}#rows.enter tr:nth-child(n+7){animation-delay:.24s}
+button:active:enabled{transform:scale(.96)}
+#dock:not([hidden]){animation:dock .4s cubic-bezier(.2,.9,.3,1.2)}
+dialog[open]{animation:pane .35s cubic-bezier(.2,.9,.3,1.1)}
+#ai:not([hidden]){animation:grow .32s cubic-bezier(.2,.9,.3,1.2)}
+#fab span{max-width:0;margin:0;transition:.3s}
+#fab:hover span,#fab:focus-visible span{max-width:160px;margin-left:8px}
+@keyframes sweep{from{background-position:-70% 0}to{background-position:170% 0}}
+@keyframes lift{from{opacity:0;transform:translateY(16px)}}
+@keyframes shine{to{translate:100% 0}}
+@keyframes glow{35%{box-shadow:0 0 0 5px #10b98155,0 18px 40px -14px #10b981}}
+@keyframes row{from{opacity:0;transform:translateY(10px)}}
+@keyframes dock{from{opacity:0;translate:0 40px}}
+@keyframes pane{from{opacity:0;transform:translateY(24px) scale(.96)}}
+@media (prefers-reduced-motion:reduce){.top::after,.k.hero::after{display:none}*,#rows.enter tr,#dock,dialog[open],#ai{animation:none!important}}
+
+/* v2: clean brand bar, agent activity, stage tracker, status icons */
+.top{background:var(--card);border-bottom:1px solid var(--line)}
+.top::after{display:none}
+.top .name,.top .mute{color:var(--primary)}
+.top svg rect{fill:var(--primary)}
+main.wrap{padding-bottom:100px}
+.hd{display:flex;gap:14px;align-items:center}
+.ic{display:inline-grid;place-items:center;flex:none;width:24px;height:24px;margin-right:8px;border-radius:50%;font:700 14px/1 sans-serif;font-style:normal;color:#fff;background:#9aa5b5;vertical-align:middle}
+.ic.ok{background:var(--primary);animation:tick .45s cubic-bezier(.2,.9,.3,1.6)}
+.ic.warn{background:#b7791f}
+.ic.now{background:none;border:3px solid #10b98133;border-top-color:var(--primary);animation:spin .8s linear infinite}
+.hd .ic{width:42px;height:42px;font-size:22px}
+.notice{border-left:4px solid #b7791f;background:#fff8e8}
+.notice::before{content:"⚠ ";color:#b7791f}
+.pill.good::before{content:"✓ "}.pill.warn::before{content:"● "}.pill.bad::before{content:"✕ "}
+@keyframes tick{from{transform:scale(0)}}
+@keyframes say{0%{opacity:0;transform:translateY(6px)}5%,30%{opacity:1;transform:none}35%,100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.ic,.pulse,.agent p span{animation:none!important}.agent p span:first-child{opacity:1}}
+
+/* v3: emerald brand on one background, agent team, richer record cards */
+:root{--primary:#047857}
+.top{background:var(--bg);border:0}
+.top .name,.top .mute{color:var(--primary)}
+.top svg rect{fill:var(--primary)}
+dialog{width:min(700px,calc(100% - 24px))}
+dialog[data-fresh="false"] .ic.ok{animation:none}
+.sh.hd{background:linear-gradient(135deg,var(--soft),var(--card))}
+.av.big{width:52px;height:52px;border-radius:16px;font-size:22px;background:var(--primary);color:#fff;animation:tick .45s cubic-bezier(.2,.9,.3,1.5)}
+.gain{margin:8px 0 12px;padding:16px;border-radius:18px;text-align:center;background:var(--soft);color:var(--primary);animation:lift .45s backwards}
+.gain b{display:block;font-size:34px}
+.cmp{display:grid;grid-template-columns:1fr auto;gap:4px;margin:10px 0;animation:lift .5s .1s backwards}
+.cmp progress{grid-column:1/-1;width:100%;height:10px;appearance:none;border:0;animation:wipe .9s cubic-bezier(.2,.8,.2,1)}
+.cmp progress::-webkit-progress-bar{background:var(--line);border-radius:9px}
+.cmp progress::-webkit-progress-value{background:var(--primary);border-radius:9px}
+.cmp.inv progress::-webkit-progress-value{background:#c28b2c}
+.sb>.line{animation:lift .4s .2s backwards}
+dialog[data-fresh="false"] .sb>.line{animation:none}
+@keyframes breathe{50%{box-shadow:0 0 0 6px #10b98130;transform:translateY(-3px)}}
+@keyframes flow{to{background-position:16px 0}}
+@keyframes wipe{from{clip-path:inset(0 100% 0 0)}}
+@media (prefers-reduced-motion:reduce){.bot-card,.link,.cmp progress,.gain,.av.big,.agent .talk span{animation:none!important}.agent .talk span:first-child{opacity:1}}
+
+/* v6: status ticker, standard processing window, assistant */
+#checked{font-size:14px;min-height:22px}
+.ticker{display:grid;color:var(--primary);font-weight:600}
+.ticker span{grid-area:1/1;opacity:0;animation:tickline 36s infinite}
+.ticker span:nth-child(2){animation-delay:6s}.ticker span:nth-child(3){animation-delay:12s}.ticker span:nth-child(4){animation-delay:18s}.ticker span:nth-child(5){animation-delay:24s}.ticker span:nth-child(6){animation-delay:30s}
+dialog{width:min(580px,calc(100% - 32px))}
+dialog .sb{max-height:none;min-height:0;overflow:auto}
+.live-view{padding-top:24px}
+.live-view h3{font-size:20px}
+.results{list-style:none;padding:0;margin:16px 0}
+.results li{display:flex;gap:14px;align-items:center;padding:14px;margin:8px 0;border:1px solid var(--line);border-radius:14px}
+.results i{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;background:#9aa5b5;color:#fff;font-style:normal;font-weight:700}
+.results .ok i{background:var(--primary);animation:tick .4s cubic-bezier(.2,.9,.3,1.6)}
+.results .bad i{background:var(--bad)}
+.results .now i{background:none;border:3px solid #10b98133;border-top-color:var(--primary);animation:spin .8s linear infinite}
+.results span{display:block;font-size:13px;color:var(--mute);overflow-wrap:anywhere}
+summary{cursor:pointer;color:var(--primary);font-weight:600}
+#ai{width:min(420px,calc(100% - 24px));height:min(600px,calc(100dvh - 24px));border-radius:20px}
+.ch{background:var(--primary);padding:14px 16px}
+.ch button{min-height:34px}
+#chat{background:var(--bg);min-height:0}
+#chat p{font-size:14px;line-height:1.55;color:var(--ink)}
+#chat p.me{color:#fff;background:var(--primary)}
+#ai .chips{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px 0}
+#ai .chips button{min-height:32px;font-size:12px;border-radius:99px;border:1px solid var(--primary);color:var(--primary);background:var(--card)}
+#ai .chips button:hover{background:var(--soft)}
+#ai form{padding:10px 12px 12px;flex:none}
+@keyframes tickline{0%{opacity:0;transform:translateY(7px)}2%,15%{opacity:1;transform:none}16.6%,100%{opacity:0}}
+.elapsed{margin-left:10px;color:var(--mute);font-weight:500}
+#checked:has(.ticker){position:relative;padding-bottom:8px;max-width:520px}
+#checked:has(.ticker)::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;border-radius:3px;background:linear-gradient(90deg,transparent,#10b981,transparent) 0 0/40% 100% no-repeat var(--line);animation:packet 1.6s linear infinite}
+@keyframes packet{from{background-position:-70% 0}to{background-position:170% 0}}
+@media (prefers-reduced-motion:reduce){.results i,.ticker span{animation:none!important}.ticker span:first-child{opacity:1}}
+/* keep the assistant button clear of the table */
+#fab{right:14px;bottom:14px;height:52px;min-width:52px;padding:0 10px}
+/* v8: working animations, posting rows */
+.ticker::before{content:"";width:16px;height:16px;border-radius:50%;border:2px solid #10b98133;border-top-color:var(--primary);animation:spin .8s linear infinite;position:absolute;left:0;top:3px}
+.ticker{padding-left:26px}
+body:has(.ticker) .card .scroll{background:linear-gradient(100deg,transparent 30%,#10b9811f 50%,transparent 70%) 0 0/50% 100% no-repeat;animation:packet 1.8s linear infinite}
+body:has(.ticker) .card .scroll tbody tr{background:transparent}
+.post{position:relative;overflow:hidden;animation:lift .35s backwards}
+.post.ok{border-color:var(--primary);background:var(--soft)}
+.post.bad{border-color:#b7791f}
+.post.busy::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:linear-gradient(90deg,transparent,#10b981,transparent) 0 0/40% 100% no-repeat var(--line);animation:packet 1.3s linear infinite}
+.new{font-size:11px;font-weight:700;color:#fff;background:var(--primary);padding:2px 8px;border-radius:99px;animation:tick .5s}
+@media (prefers-reduced-motion:reduce){.ticker::before,.post.busy::after,body:has(.ticker) .card .scroll{animation:none!important}}
+/* v9: brand matches the recovery card */
+.top .name,.top .mute{color:var(--deep)}
+.top svg rect{fill:var(--deep)}
+/* shorter cycle for the three update messages */
+.ticker span:first-child:nth-last-child(3),.ticker span:first-child:nth-last-child(3)~span{animation-name:tick3;animation-duration:18s}
+@keyframes tick3{0%{opacity:0;transform:translateY(7px)}4%,30%{opacity:1;transform:none}33.3%,100%{opacity:0}}
+
+/* v10: chat assistant in the recovery card's dark emerald */
+.ch{background:radial-gradient(120% 140% at 100% 0,var(--glow),var(--deep) 60%)}
+#chat p.me,#ai .send{background:var(--deep);border-color:var(--deep);color:#fff}
+#ai .chips button{color:var(--deep);border-color:var(--deep)}
+#ai form input:focus-visible{outline-color:var(--deep);border-color:var(--deep)}
+#chat p.typing:after{color:var(--deep)}

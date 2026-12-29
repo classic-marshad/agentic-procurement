@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -8,6 +8,7 @@
     />
     <title>LedgerMind | Recovery overview</title>
     <link rel="stylesheet" href="/static/ledger/styles.css?v=5a1" />
+    <link rel="stylesheet" href="/static/ledger/premium.css?v=10" />
 
   </head>
   <body>
@@ -35,8 +36,8 @@
           <div class="mute">Agentic Financial Recovery & Reconciliation</div>
         </div>
         <div class="bar">
-          <a href="/" class="button-link" target="_blank" rel="noopener">AI chat</a>
-          <button id="theme" type="button" aria-label="Toggle color theme">Dark mode</button>
+          <a href="/" class="button-link" hidden target="_blank" rel="noopener">AI chat</a>
+          <button id="theme" type="button" hidden aria-label="Toggle color theme">Dark mode</button>
         </div>
       </div>
     </header>
@@ -53,7 +54,6 @@
       </div>
       <div id="notice" class="notice" role="alert" hidden></div>
       <section class="kpi" id="kpi" aria-label="Recovery overview"></section>
-      <div class="overview-note">Local POC · Source candidates require review. Submitted amounts are potential adjustments, not cash recovered.</div>
       <nav class="view-tabs" id="views" aria-label="LedgerMind views"></nav>
       <section class="card">
         <div class="bar tools">
@@ -126,7 +126,7 @@
         <div class="grow">
           <b>Ask LedgerMind</b
           ><small
-            ><i class="live"></i>Quick insights · displayed records</small
+            ><i class="live"></i>Ask about your recovery cases</small
           >
         </div>
         <button id="expand" aria-label="Expand or shrink chat">⤢</button
@@ -148,14 +148,14 @@
           Processing summary
         </button>
       </div>
-      <a class="full-chat" href="/" target="_blank" rel="noopener">Open full AI chat assistant ↗</a>
+      <a class="full-chat" hidden href="/" target="_blank" rel="noopener">Open full AI chat assistant ↗</a>
       <form id="ask-form" class="bar">
         <input
           class="grow"
           id="box"
           aria-label="Question"
           autocomplete="off"
-          placeholder="Ask a quick summary question"
+          placeholder="Ask about your recovery cases…"
         /><button class="p send" aria-label="Send">
           <svg
             width="20"
@@ -183,6 +183,7 @@
       ><span>Ask LedgerMind</span>
     </button>
     <dialog id="d" aria-label="Record details and review"></dialog>
-    <script src="/static/ledger/app.js?v=5a1"></script>
+    <script src="/static/ledger/motion.js?v=3"></script>
+    <script src="/static/ledger/app.js?v=13"></script>
   </body>
 </html>

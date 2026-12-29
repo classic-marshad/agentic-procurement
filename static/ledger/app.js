@@ -43,9 +43,11 @@
     return m?BigInt(m[1])*100n+BigInt((m[2]||'').padEnd(2,'0')):null;
   };
   const decimal=n=>(n/100n)+'.'+String(n%100n).padStart(2,'0');
-  const selectedRows=()=> (candidates?.rows||[]).filter(r=>selected.has(r.po));
+  let syncing=false;
+  const openRows=()=>(candidates?.rows||[]).filter(r=>r.status==='Candidate');
+  const selectedRows=()=>openRows().filter(r=>selected.has(r.po));
   const selectedTotal=()=>selectedRows().reduce((total,r)=>total+cents(r.net_jod),0n);
-  const selectable=()=>Boolean(candidates?.scan_id)&&Date.now()<scanExpiry&&!planBusy&&!jobRunning();
+  const selectable=()=>Boolean(candidates?.scan_id)&&Date.now()<scanExpiry&&!planBusy&&!syncing&&!jobRunning();
 
   const getSection = () => view === 'candidates' ? candidates : snapshot?.[view];
   const rows = () => getSection()?.rows || [];
@@ -54,8 +56,8 @@
   const visible = () => matches().slice(page*size,(page+1)*size);
   function notice() {
     const issues=[];
-    if(historyError) issues.push('Saved journals could not be read. Refresh records to try again.');
-    if(scanError) issues.push('Candidate scan unavailable. Check the POC configuration and source connections, then scan again.');
+    if(historyError) issues.push('Records could not be loaded. Please refresh.');
+    if(scanError) issues.push('The scan could not be completed. Please try again or contact support.');
     if(snapshot?.execution_mode) issues.push(snapshot.execution_enabled?
       'Dedicated local execution mode · posting enabled, email disabled. Scan and planning unavailable. Stop other workers.':
       'Dedicated execution mode is misconfigured. Execution blocked.');
@@ -74,14 +76,14 @@
     const accepted=available(notes)?notes.rows.filter(r=>r.status==='Accepted').length:null;
     $('kpi').innerHTML=
       card('Net Potential Recovery', candidates?'JOD '+money(candidates.total_potential_jod):'—',
-        candidates?candidates.rows.length+' candidates · '+candidates.scanned_rows+' source rows checked · not approved':auto()?'Scan to load every eligible PO':'Scan to load the top 20 source rows',true)+
+        candidates?openRows().length+' case(s) awaiting review':auto()?'Scan to find cases':'Scan to find cases',true)+
       card('Submitted Potential Adjustment',available(ops)?'JOD '+money(ops.submitted_total_jod):'—',
-        'Visible saved Submitted operations · not cash recovered')+
+        'Submitted, not yet recovered')+
       card('Debit Notes Submitted',available(ops)?ops.submitted_count:'—',
-        available(ops)?ops.rows.length+' visible PO operations · '+(ops.has_more?'latest '+ops.limit:'saved journal'):'Saved journal unavailable',
+        available(ops)?'of '+ops.rows.length+' purchase order(s)':'Unavailable',
         false,available(ops)?100*ops.submitted_count/(ops.rows.length||1):null)+
       card('PO Notifications Accepted',accepted??'—',
-        (available(batches)?batches.rows.length+' saved batch plans · ':'')+'Provider acceptance, not delivery',
+        (available(batches)?batches.rows.length+' batch(es) · ':'')+'Accepted for sending',
         false,available(notes)?100*accepted/(notes.rows.length||1):null);
   }
   function rowCell(r,[label,key,kind],i) {
@@ -92,47 +94,52 @@
   }
   function description() {
     if(view==='candidates'){
-      if(scanBusy) return 'Scanning ranked Databricks rows and checking exact ERPNext references…';
-      if(scanError) return 'Candidate scan unavailable · no results retained';
-      if(!candidates) return auto()?'Scan Now to list every eligible PO.':'Scan Now to find candidates from the top 20 source rows.';
-      const skipped=candidates.scanned_rows-candidates.rows.length;
-      const reasons={existing_operation:'existing operation',existing_erpnext_reference:'ERPNext match',
-        ambiguous_in_window:'ambiguous source row',missing_supplier:'missing supplier',
-        not_eligible:'fails eligibility rules',supplier_blocked:'disabled or ambiguous supplier'};
-      const details=Object.entries(candidates.skipped_counts||{}).map(([key,count])=>count+' '+(reasons[key]||'other exclusion')).join(', ');
-      return 'Read-only scan · '+candidates.scanned_rows+' source rows · '+candidates.rows.length+' candidates · '+skipped+
-        ' skipped'+(details?' ('+details+')':'')+' · checked '+stamp(candidates.generated_utc)+' · report may be cached'+
-        (candidates.truncated?' · source limit reached, more rows may exist':'');
+      if(scanBusy) return 'Reviewing your purchase records…';
+      if(scanError) return 'The scan could not be completed';
+      if(!candidates) return 'Find invoices billed above their purchase order.';
+      return openRows().length+' overbilled case(s) awaiting action'+(candidates.truncated?' · more may exist':'');
     }
-    if(historyBusy) return 'Reading saved journals…';
-    if(historyError) return 'Saved journal data unavailable';
+    if(historyBusy) return 'Loading records…';
+    if(historyError) return 'Records unavailable';
     const section=getSection();
-    if(!section || section.state==='not_initialized') return 'Local journal not initialized';
-    return 'Saved records · '+(section.has_more?'latest '+section.limit+' (more exist)':section.rows.length+' recorded')+' · '+stamp(snapshot.generated_utc);
+    if(!section || section.state==='not_initialized') return 'No records yet';
+    return section.has_more?'Latest '+section.limit+' records':section.rows.length+' record(s)';
+  }
+  // Rotating status line under the page title while work is in progress.
+  function statusLine(){
+    const el=$('checked');
+    const steps=scanBusy?['Supervisor Agent is fetching your purchase records…','This may take a moment…','Supervisor Agent is communicating with the Analyser Agent…','Analyser Agent is comparing invoices with purchase orders…','Analyser Agent is checking for existing debit notes…']:
+      syncing?['Supervisor Agent is updating your list…','Selection will be available again shortly…','This may take a moment…']:
+      jobRunning()?['Supervisor Agent is processing your selection…','Debit notes are being submitted…','Suppliers are emailed after submission…','This may take a moment…','Please keep the application running…']:null;
+    const key=steps?steps[0]:'';
+    if(!steps){el.dataset.busy='';el.textContent=description();return;}
+    if(el.dataset.busy===key)return;
+    el.dataset.busy=key;
+    el.innerHTML='<span class="ticker">'+steps.map(t=>'<span>'+esc(t)+'</span>').join('')+'</span>';
   }
   function render() {
-    summary(); notice(); text('view-title',views[view]); text('checked',description());
+    summary(); notice(); text('view-title',views[view]); statusLine();
     $('views').innerHTML=Object.entries(views).map(([key,label])=>'<button type="button" data-view="'+key+'" class="'+(view===key?'on':'')+'" aria-pressed="'+(view===key)+'">'+esc(label)+'</button>').join('');
     const statuses=[...new Set(rows().map(r=>r.status))];
     $('seg').innerHTML=['',...statuses].map(s=>'<button type="button" data-filter="'+esc(s)+'" class="'+(s===filter?'on':'')+'" aria-pressed="'+(s===filter)+'">'+esc(s||'All')+' '+rows().filter(r=>!s||r.status===s).length+'</button>').join('');
     const matching=matches();
     page=Math.max(0,Math.min(page,Math.ceil(matching.length/size)-1));
-    const shown=visible(), selectColumn=view==='candidates'&&Boolean(candidates?.scan_id);
+    const shown=visible(), selectColumn=view==='candidates'&&Boolean(candidates);
     const checkable=selectColumn&&selectable();
-    const allChecked=shown.length>0&&shown.every(r=>selected.has(r.po));
+    const allChecked=shown.some(r=>r.status==='Candidate')&&shown.every(r=>r.status!=='Candidate'||selected.has(r.po));
     $('head').innerHTML='<tr>'+(selectColumn?'<th class="select-cell" scope="col"><input id="select-page" type="checkbox" aria-label="Select all visible POs"'+(allChecked?' checked':'')+(!checkable||!shown.length?' disabled':'')+'></th>':'')+columns[view].map(([label,,kind])=>'<th scope="col"'+(kind==='money'?' class="n"':'')+'>'+esc(label)+'</th>').join('')+'<th scope="col">Details</th></tr>';
     const message=view==='candidates'&&!candidates ? (scanBusy?'Scanning…':scanError?'Scan unavailable.':'Scan Now to view overbilling candidates.') :
-      !getSection()||getSection().state==='not_initialized'?'Saved journal unavailable or not initialized.':
+      !getSection()||getSection().state==='not_initialized'?'Recovery records are not initialized yet.':
       rows().length?'No matching records.':'No records in this view.';
-    $('rows').innerHTML=shown.map((r,i)=>'<tr>'+(selectColumn?'<td class="select-cell"><input type="checkbox" data-select="'+i+'" aria-label="Select '+esc(r.po)+'"'+(selected.has(r.po)?' checked':'')+(!checkable?' disabled':'')+'></td>':'')+columns[view].map(col=>rowCell(r,col,i)).join('')+
-      '<td><button type="button" data-info="'+i+'">View</button></td></tr>').join('')||
+    $('rows').innerHTML=shown.map((r,i)=>'<tr>'+(selectColumn?'<td class="select-cell"><input type="checkbox" data-select="'+i+'" aria-label="Select '+esc(r.po)+'"'+(selected.has(r.po)?' checked':'')+(!checkable||r.status!=='Candidate'?' disabled':'')+'></td>':'')+columns[view].map(col=>rowCell(r,col,i)).join('')+
+      '<td>'+(r.fresh?'<span class="new">New</span> ':'')+'<button type="button" data-info="'+i+'">View</button></td></tr>').join('')||
       '<tr><td class="empty-row" colspan="'+(columns[view].length+1+Number(selectColumn))+'">'+esc(message)+'</td></tr>';
     text('page-info',(matching.length?page*size+1:0)+'–'+Math.min((page+1)*size,matching.length)+' of '+matching.length+' visible matches');
     $('prev').disabled=page===0;
     $('next').disabled=(page+1)*size>=matching.length;
     $('refresh').disabled=historyBusy;
     $('ref').disabled=scanBusy||planBusy||jobRunning()||Boolean(snapshot?.execution_mode);
-    const total=candidates?.rows.length||0;
+    const total=openRows().length;
     $('process-all').hidden=!auto()||view!=='candidates'||!total;
     $('process-all').disabled=!selectable();
     text('process-all','Process all ('+total+')');
@@ -193,7 +200,7 @@
   function details(r) {
     if(!r)return;
     jobOpen=false;
-    if(view==='batches')return openBatch(r);
+    $('d').dataset.fresh='true';if(view==='batches')return openBatch(r);
     const name=r.supplier||r.supplier_id||r.po||r.batch_id;
     let body=columns[view].map(([label,key,kind])=>{
       const value=typeof key==='function'?key(r):r[key];
@@ -204,9 +211,15 @@
         line('Balance payable (JOD)',money(r.balance_payable_jod))+
         '<p class="notice">Invoice reference, supplier identity and exact PO evidence have not been independently reviewed. Candidate only; select POs to save an unapproved plan. No debit note can be created from this screen.</p>';
     } else {
-      body+='<p class="notice">Saved journal only. Not current ERPNext verification or proof of email delivery. No action is authorized by viewing this record.</p>';
+      body+='<p class="notice">Saved record only. Not a current verification or proof of email delivery. No action is authorized by viewing this record.</p>';
     }
-    $('d').innerHTML='<div class="sh"><h2>'+esc(name)+'</h2></div><div class="sb">'+body+'</div><div class="sf bar"><button id="modal-close" type="button">Close</button></div>';
+    let hero='';
+    if(view==='candidates'){
+      const max=Math.max(Number(r.po_value_jod),Number(r.invoice_value_jod))||1;
+      const bar=(label,v,cls)=>'<div class="cmp '+cls+'"><span>'+label+'</span><b>JOD '+esc(money(v))+'</b><progress max="'+max+'" value="'+Number(v)+'"></progress></div>';
+      hero='<div class="gain"><span>Potential recovery</span><b>JOD '+esc(money(r.net_jod))+'</b></div>'+bar('Purchase order',r.po_value_jod,'po')+bar('Invoice',r.invoice_value_jod,'inv');
+    }
+    $('d').innerHTML='<div class="sh hd"><span class="av big">'+esc(String(name??'?')[0])+'</span><div><h2>'+esc(name)+'</h2><span class="mute">'+esc(r.po||r.batch_id||'')+'</span></div></div><div class="sb">'+hero+body+'</div><div class="sf bar"><button id="modal-close" type="button">Close</button></div>';
     $('modal-close').onclick=()=>$('d').close();
     $('d').showModal();
   }
@@ -240,7 +253,7 @@
     return '<h3>Selected purchase orders</h3>'+items.map(item=>
       '<div class="review-member"><b>'+esc(item.po)+'</b><span class="mute">'+esc(item.supplier)+'</span>'+
       line('Potential adjustment','JOD '+money(item.amount_jod))+
-      line('ERPNext supplier',item.supplier_id||'Setup required')+
+      line('Supplier record',item.supplier_id||'Setup required')+
       (item.status?line('Recorded status',item.status):'')+
       (item.reference?line('Debit note',item.reference):'')+'</div>').join('');
   }
@@ -286,7 +299,7 @@
   async function verifyBatch(detail){
     if(reviewBusy||!detail.review_allowed)return;
     reviewBusy=true;
-    batchDrawer('Verifying batch',detailBody(detail)+'<p role="status">Checking fresh Databricks evidence, ERPNext references, suppliers and accounting masters…</p>','',null,true);
+    batchDrawer('Verifying batch',detailBody(detail)+'<p role="status">Checking the latest evidence, suppliers and accounting details…</p>','',null,true);
     try{
       const review=await batchRequest(detail.batch_id,'review',{batch_id:detail.batch_id});
       if(review.status!=='Verified'||!validBatch(review.review_id)||
@@ -431,7 +444,7 @@
   function openProcess(all){
     if(!auto()||jobRunning()||reviewBusy)return;
     if(!selectable()){planMessage='PO list expired or replaced. Scan again.';selected.clear();render();return;}
-    const items=all?candidates.rows:selectedRows();
+    const items=all?openRows():selectedRows();
     if(!items.length)return;
     const total=items.reduce((sum,r)=>sum+cents(r.net_jod),0n);
     const missing=[...new Set(items.filter(r=>r.supplier_action==='create').map(r=>r.supplier))];
@@ -440,9 +453,9 @@
     $('d').innerHTML='<div class="sh"><h2>Create debit notes and send mail</h2></div><div class="sb">'+
       line('Purchase orders',items.length)+line('Total potential adjustment','JOD '+money(decimal(total)))+
       line('Processed in groups of','20')+line('All mail goes to',candidates.recipient||'Not configured')+
-      (missing.length?'<p><label><input id="proc-create" type="checkbox"> Also create '+missing.length+' missing supplier(s) in ERPNext: '+esc(missing.join(', '))+'</label></p>'+
+      (missing.length?'<p><label><input id="proc-create" type="checkbox"> Also create '+missing.length+' missing supplier(s): '+esc(missing.join(', '))+'</label></p>'+
         '<p class="mute">If unticked, the '+affected+' PO(s) of these suppliers are skipped.</p>':'')+
-      '<p class="notice">This creates and submits real documents in your local ERPNext and emails their PDFs, one mail per supplier per group. It cannot be undone from here.</p></div>'+
+      '<p class="notice">This creates and submits real documents and emails their PDFs, one mail per supplier per group. It cannot be undone from here.</p></div>'+
       '<div class="sf bar"><button id="modal-close" type="button">Cancel</button><button id="proc-go" class="p" type="button"'+(candidates.recipient?'':' disabled')+'>Confirm and process '+items.length+'</button></div>';
     $('modal-close').onclick=()=>$('d').close();
     $('proc-go').onclick=()=>startProcess(items.map(r=>r.po),Boolean(missing.length&&$('proc-create').checked));
@@ -461,7 +474,8 @@
         planMessage=typeof result.error==='string'?result.error:'Processing did not start.';
         $('d').close();return;
       }
-      selected.clear();candidates=null;scanExpiry=0;job=null;jobOpen=true;
+      selected.clear();scanExpiry=0;job=null;jobOpen=true;
+      candidates={...candidates,scan_id:null,rows:candidates.rows.map(r=>pos.includes(r.po)?{...r,status:'Processing'}:r)};
       await pollJob();
     }catch{
       planMessage='Could not confirm that processing started. Check progress and Batches before retrying.';
@@ -481,23 +495,60 @@
     if(job&&jobOpen)showJob();
     if(job?.state==='Running')jobTimer=setTimeout(pollJob,2000);
     render();
-    if(wasRunning&&job&&job.state!=='Running'){starting=false;await refresh();}
+    if(wasRunning&&job&&job.state!=='Running'){starting=false;await refresh();await sync();}
   }
+  const plain=v=>String(v??'').replace(/ERPNext/g,'the accounting system').replace(/Databricks/g,'purchase data');
+  // Read-only re-check: processed cases stay visible, newly found ones are added.
+  async function sync(){
+    if(syncing||scanBusy||!auto()||!candidates||jobRunning())return;
+    syncing=true;planMessage='';render();
+    try{
+      let data;
+      for(let attempt=1;;attempt++){
+        try{data=await read('/api/ledgermind/eligible',600000);break;}
+        catch(error){if(attempt===5)throw error;await new Promise(done=>setTimeout(done,3000));}
+      }
+      if(!Array.isArray(data.rows)||!data.scan_id||!candidates)return;
+      const before=candidates.rows, known=new Set(before.map(r=>r.po)), fresh=new Set(data.rows.map(r=>r.po));
+      const finished=new Map((job?.items||[]).map(r=>[r.po,r.status]));
+      const kept=before.filter(r=>!fresh.has(r.po)&&(r.status!=='Candidate'||finished.has(r.po)))
+        .map(r=>({...r,status:finished.get(r.po)||r.status}));
+      candidates={...data,rows:[...data.rows.map(r=>known.has(r.po)?r:{...r,fresh:true}),...kept]};
+      scanExpiry=Date.now()+data.expires_in_seconds*1000;
+    }catch{planMessage='The list could not be updated. Select Scan Now to check again.';}
+    finally{syncing=false;render();}
+  }
+  if(typeof setInterval==='function')setInterval(()=>{if(!$('d').open)sync();},600000);
   function showJob(){
     if(!job)return;
     jobOpen=true;
-    const count=status=>job.items.filter(r=>r.status===status).length;
-    const sent=job.emails.filter(r=>r.status==='Accepted').length;
-    $('d').innerHTML='<div class="sh"><h2>'+esc(job.state==='Running'?'Processing…':'Processing '+job.state.toLowerCase())+'</h2></div><div class="sb">'+
-      line('Debit notes submitted',count('Submitted')+' / '+job.items.length)+
-      line('Skipped',count('Skipped'))+line('Unconfirmed',count('Unconfirmed'))+line('Not attempted',count('Not attempted'))+
-      line('Mails accepted',sent+' / '+job.emails.length)+line('Recipient',job.recipient)+
-      (job.message?'<p class="notice" role="alert">'+esc(job.message)+'</p>':'')+
-      (job.emails.length?'<h3>Mail</h3>'+job.emails.map(r=>line(r.supplier+' · '+r.count+' PO(s) · JOD '+money(r.amount_jod),r.status+(r.error?' · '+r.error:''))).join(''):'')+
-      '<h3>Purchase orders</h3>'+job.items.map(r=>'<div class="review-member"><b>'+esc(r.po)+'</b><span class="mute">'+esc(r.supplier)+'</span>'+
-        line('JOD '+money(r.amount_jod),r.status)+(r.reference?line('Debit note',r.reference):'')+
-        (r.note?'<p class="mute">'+esc(r.note)+'</p>':'')+'</div>').join('')+
-      '</div><div class="sf bar"><button id="modal-close" type="button">Close</button></div>';
+    const sig=JSON.stringify(job);
+    if($('d').open&&$('d').dataset.sig===sig)return;
+    $('d').dataset.sig=sig;
+    const running=job.state==='Running', total=job.items.length;
+    const count=st=>job.items.filter(r=>r.status===st).length;
+    const done=count('Submitted'), sent=job.emails.filter(r=>r.status==='Accepted').length;
+    const sending=job.emails.find(r=>r.status==='Sending'), posting=job.items.find(r=>r.status==='Posting');
+    const checking=job.items.find(r=>r.status==='Checking');
+    const notesOk=done===total, mailOk=job.emails.length>0&&sent===job.emails.length;
+    const clean=job.state==='Completed'&&notesOk&&mailOk;
+    const step=(st,title,detail)=>'<li class="'+st+'"><i aria-hidden="true">'+({ok:'✓',bad:'✕',now:'',wait:'•'})[st]+'</i><div><b>'+title+'</b><span>'+esc(detail)+'</span></div></li>';
+    const failed=job.emails.find(r=>r.error);
+    const notes=notesOk?'ok':running?'now':'bad';
+    const mail=mailOk?'ok':running?(sending?'now':'wait'):'bad';
+    const view='<h3>'+(running?'Processing your request':clean?'Completed successfully':done?'Completed with issues':'Processing was not successful')+'</h3>'+
+      '<p class="mute">'+(running?'This may take a moment.':total+' purchase order(s)')+'</p><ul class="results">'+
+      step(notes,'Debit note submission',done+' of '+total+' submitted'+(posting?' · creating for '+posting.po:checking?' · checking '+checking.po:''))+
+      step(mail,'Email to supplier',sending?'Sending to '+sending.supplier:job.emails.length?sent+' of '+job.emails.length+' sent'+(failed?' · '+plain(failed.error):''):running?'Waiting':'Not sent')+
+      step(running?'wait':clean?'ok':'bad','Completion',running?'Waiting':clean?'Everything is done':'Needs your attention')+'</ul>'+
+      (job.message?'<p class="notice" role="alert">'+esc(plain(job.message))+'</p>':'');
+    const opened=!$('d').open||($('d').querySelector?.('details')?.open??true);
+    $('d').innerHTML='<div class="sb live-view">'+view+'<details'+(opened?' open':'')+'><summary>Posting details</summary>'+line('Recipient',job.recipient)+
+      job.emails.map(r=>line(r.supplier+' · JOD '+money(r.amount_jod),r.status)).join('')+
+      job.items.map(r=>'<div class="review-member post '+(r.status==='Submitted'?'ok':['Skipped','Unconfirmed','Not attempted'].includes(r.status)?'bad':running?'busy':'')+'"><b>'+esc(r.po)+'</b><span class="mute">'+esc(r.supplier)+'</span>'+
+        line('JOD '+money(r.amount_jod),({Waiting:'Queued',Checking:'Checking…',Ready:'Ready to post',Posting:'Posting debit note…',Submitted:'✓ Posted'})[r.status]||r.status)+
+        (r.reference?line('Debit note',r.reference):'')+(r.note?'<p class="mute">'+esc(plain(r.note))+'</p>':'')+'</div>').join('')+
+      '</details></div><div class="sf bar"><button id="modal-close" type="button">'+(running?'Run in background':'Close')+'</button></div>';
     $('modal-close').onclick=()=>{jobOpen=false;$('d').close();};
     if(!$('d').open)$('d').showModal();
   }
@@ -516,19 +567,20 @@
       const r=candidates.rows[0];return r.supplier+' · '+r.po+' · JOD '+money(r.net_jod)+'. Largest in the displayed scan, not across all records.';
     }
     if(q==='why are candidates not ready?')
-      return 'The scan checks ranked report rows and excludes recorded PO operations or matching ERPNext references. Exact evidence, supplier and accounting validation and separate approval are required before processing.';
+      return 'The scan checks ranked report rows and excludes recorded PO operations or matching existing references. Exact evidence, supplier and accounting validation and separate approval are required before processing.';
     if(q==='show processing summary'||q==='processing summary'){
       const ops=snapshot?.operations;
       if(!available(ops))return 'Saved operation journal unavailable. Refresh records first.';
       return ops.submitted_count+' recorded Submitted operations, totaling JOD '+money(ops.submitted_total_jod)+
-        ' in the visible window. See Batches, PO notifications and Recovery history for recorded statuses. This does not confirm current ERPNext status or cash recovery.';
+        ' in the visible window. See Batches, PO notifications and Recovery history for recorded statuses. This does not confirm cash recovery.';
     }
-    return 'This panel provides fixed read-only summaries of displayed records. Open the full AI chat assistant for other questions or live investigations.';
+    return 'This panel provides fixed read-only summaries of displayed records. I can answer the suggested questions here. Other requests belong in the full AI chat.';
   }
   function ask(question){if(!question.trim())return;say(question,'me');say(answer(question));}
   function assistant(open){
     $('ai').hidden=!open;$('fab').hidden=open;
-    if(open){$('box').focus();if(!greeted){greeted=true;say('I can summarize the current scan and saved journals. Choose a question below, or open the full AI chat.');}}
+    if(open){$('box').focus();if(!greeted){greeted=true;const hour=new Date().getHours();
+      say('Good '+(hour<12?'morning':hour<17?'afternoon':'evening')+', Marshad 👋');say('How can I help you today? Pick a question below.');}}
     else $('fab').focus();
   }
   function setTheme(value){
@@ -536,7 +588,7 @@
     text('theme',theme==='dark'?'Light mode':'Dark mode');
     try{localStorage.setItem('theme',theme);}catch{}
   }
-  try{setTheme(localStorage.getItem('theme'));}catch{setTheme('light');}
+  setTheme('light');
   $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
   $('views').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&Object.hasOwn(views,b.dataset.view)){view=b.dataset.view;filter='';page=0;$('q').value='';render();}};
   $('seg').onclick=e=>{const b=e.target.closest('[data-filter]');if(b){filter=b.dataset.filter;page=0;render();}};
@@ -551,7 +603,7 @@
   };
   $('head').onchange=e=>{
     if(e.target.id!=='select-page'||view!=='candidates'||!selectable())return;
-    for(const r of visible()){if(e.target.checked)selected.add(r.po);else selected.delete(r.po);}
+    for(const r of visible()){if(e.target.checked&&r.status==='Candidate')selected.add(r.po);else selected.delete(r.po);}
     render();
   };
   $('clear-selection').onclick=()=>{if(!planBusy){selected.clear();render();}};
