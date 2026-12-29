@@ -1175,3 +1175,11 @@ progress.track::-moz-progress-bar { background: var(--teal); border-radius: 5px;
   #dock .grow { flex-basis: 100%; }
   [data-selection="active"] #fab { bottom: calc(160px + env(safe-area-inset-bottom, 0px)); }
 }
+
+
+/* Batch detail and review inside the existing drawer. */
+.batch-review-body h3 { margin: 22px 0 10px; font-size: 15px; }
+.review-member { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 10px 0; overflow-wrap: anywhere; }
+.review-member > b, .review-member > .mute { display: block; margin-bottom: 5px; }
+.review-member .line { padding: 7px 0; }
+#batch-confirm { background: var(--card); color: var(--ink); }

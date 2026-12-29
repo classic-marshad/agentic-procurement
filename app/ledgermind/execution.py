@@ -19,6 +19,7 @@ from app.ledgermind import batches, workflow
 
 
 APPROVAL_SECONDS = 900
+_UNBOUND = object()
 
 
 def _case_matches(saved, fresh):
@@ -129,10 +130,15 @@ class BatchRuns:
             items = db.execute('SELECT * FROM batch_run_items WHERE batch_id=? ORDER BY ordinal', (batch_id,)).fetchall()
             return dict(row, items=[dict(item) for item in items])
 
-    def prepare(self, plan, token, expires, review):
+    def prepare(self, plan, token, expires, review, *, expected_token=_UNBOUND):
         batch_id = plan['batch_id']
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            if expected_token is not _UNBOUND:
+                prior = db.execute('SELECT status,token FROM batch_runs WHERE batch_id=?', (batch_id,)).fetchone()
+                if ((prior is None and expected_token is not None)
+                        or (prior is not None and (prior[0] != 'Ready' or prior[1] != expected_token))):
+                    raise ValueError('Batch review changed since verification. Review again.')
             result = db.execute('''INSERT INTO batch_runs(batch_id,status,token,expires,review)
                 VALUES (?,'Ready',?,?,?) ON CONFLICT(batch_id) DO UPDATE SET token=excluded.token,
                 expires=excluded.expires, review=excluded.review, error=NULL, updated=CURRENT_TIMESTAMP
@@ -199,7 +205,8 @@ def status(runs, batch_id):
     return result
 
 
-def review_batch(api, operations, plans, runs, batch_id):
+def verify_batch(api, operations, plans, runs, batch_id):
+    """Fresh read-only facts from the same validation used for execution approval."""
     plan = _plan(api, plans, batch_id)
     prior = runs.get(batch_id)
     if prior and prior['status'] != 'Ready':
@@ -207,9 +214,27 @@ def review_batch(api, operations, plans, runs, batch_id):
     cfg = posting.read_configuration(api)
     for item in plan['candidates']:
         _fresh_case(api, operations, item)
-    token = secrets.token_hex(32)
+    # Detect references or claims that appeared while another member was checked.
+    for item in plan['candidates']:
+        if operations.get(item['po']) is not None or batches.active_reference(api, item['po']):
+            raise ValueError('A selected PO acquired an operation or ERPNext reference. Replan.')
     review = dict(plan_sha256=plan['plan_sha256'], configuration=cfg, total_jod=plan['total_potential_recovery_jod'])
-    runs.prepare(plan, token, time() + APPROVAL_SECONDS, review)
+    return plan, review, prior['token'] if prior else None
+
+
+def review_batch(api, operations, plans, runs, batch_id, *, expected=None):
+    """Prepare the existing CLI-compatible token; optionally bind a prior UI preview."""
+    plan, review, previous_token = verify_batch(api, operations, plans, runs, batch_id)
+    if expected is not None and (batches._json(review) != batches._json(expected['review'])
+                                 or previous_token != expected['prior_token']):
+        raise ValueError('Reviewed plan, configuration or prior approval changed. Review again.')
+    cfg = review['configuration']
+    token = secrets.token_hex(32)
+    # A dashboard preview must not overwrite a newer concurrent Ready token.
+    if expected is None:
+        runs.prepare(plan, token, time() + APPROVAL_SECONDS, review)
+    else:
+        runs.prepare(plan, token, time() + APPROVAL_SECONDS, review, expected_token=previous_token)
     return dict(batch_id=batch_id, status='Ready', plan_sha256=plan['plan_sha256'],
                 approval=token, expires_in_seconds=APPROVAL_SECONDS,
                 accounting_configuration=cfg, max_total_jod=plan['max_total_jod'],

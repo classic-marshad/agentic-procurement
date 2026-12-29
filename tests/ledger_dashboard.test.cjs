@@ -29,7 +29,7 @@ async function page(){
     close(){this.open=false;}
   }
   const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element()]));
-  for(const id of ['modal-close','select-page','plan-cap','plan-error','save-plan']) elements[id]=new Element();
+  for(const id of ['modal-close','select-page','plan-cap','plan-error','save-plan','batch-action','batch-confirm','review-error']) elements[id]=new Element();
   const root=new Element(),calls=[],responses={
     '/api/ledgermind/overview':{code:200,data:fixture},
     '/api/ledgermind/candidates':{code:200,data:scanFixture}
@@ -47,6 +47,8 @@ async function page(){
   return {elements,root,calls,responses,tab:key=>elements.views.onclick(event('view',key)),
     filter:key=>elements.seg.onclick(event('filter',key)),search:value=>{elements.q.value=value;elements.q.oninput();},
     row:i=>elements.rows.onclick(event('info',String(i))),scan:()=>elements.ref.onclick(),refresh:()=>elements.refresh.onclick(),
+    batchAction:()=>elements['batch-action'].onclick(),
+    confirm:value=>{elements['batch-confirm'].value=value;return elements['batch-action'].onclick();},
     choose:(i,checked=true)=>elements.rows.onchange({target:{closest:()=>({dataset:{select:String(i)},checked})}}),
     choosePage:(checked=true)=>elements.head.onchange({target:{id:'select-page',checked}}),
     plan:()=>elements['plan-selected'].onclick(),
@@ -190,4 +192,92 @@ test('rescan clears previous selection',async()=>{
   await p.scan();p.choosePage();assert.equal(e.dock.hidden,false);
   await p.scan();assert.equal(e.dock.hidden,true);
   assert.doesNotMatch(e.rows.innerHTML,/ checked/);
+});
+
+const reviewBatchId='a'.repeat(32), reviewUrl='/api/ledgermind/batches/'+reviewBatchId;
+const detailFixture={schema_version:1,batch_id:reviewBatchId,status:'Planned',expired:false,
+  planned_count:2,planned_total_jod:'2970.22',cap_jod:'3000.00',remaining_cap_jod:'29.78',
+  candidates:[{po:'CF25/PO1',supplier:'<img src=x onerror=alert(1)>',supplier_id:'SUP-1',supplier_action:'existing',amount_jod:'1857.00',status:'Planned'},
+    {po:'CF25/PO2',supplier:'Supplier',supplier_id:'SUP-2',supplier_action:'existing',amount_jod:'1113.22',status:'Planned'}],
+  review_allowed:true,missing_supplier_count:0,execution_authorized:false,blocking_reason:null};
+const verificationFixture={schema_version:1,batch_id:reviewBatchId,status:'Verified',
+  review_id:'d'.repeat(32),expires_in_seconds:900,execution_authorized:false,total_jod:'2970.22',
+  max_total_jod:'3000.00',total_company_currency_inr:'386128.60',
+  accounting_configuration:{company:'Company',payable:'Payable',adjustment:'Adjustment',cost_center:'Main',item:'Item',rate:'130'},
+  candidates:detailFixture.candidates.map(({po,supplier,supplier_id,amount_jod})=>({po,supplier,supplier_id,amount_jod}))};
+async function reviewPage(detail=detailFixture){
+  const p=await page();
+  p.responses[reviewUrl]={code:200,data:detail};
+  p.responses[reviewUrl+'/review']={code:200,data:verificationFixture};
+  p.responses[reviewUrl+'/approve']={code:201,data:{schema_version:1,batch_id:reviewBatchId,status:'Ready',
+    total_jod:'2970.22',execution_authorized:false,expires_in_seconds:900}};
+  p.tab('batches');await p.row(0);return p;
+}
+test('batch detail loads offline projection and escapes supplier names',async()=>{
+  const p=await reviewPage(),e=p.elements;
+  assert.equal(p.calls.at(-1).url,reviewUrl);
+  assert.equal(p.calls.at(-1).options.method,'GET');
+  assert.equal(e.d.open,true);
+  assert.match(e.d.innerHTML,/CF25\/PO1/);
+  assert.match(e.d.innerHTML,/SUP-1/);
+  assert.match(e.d.innerHTML,/Verify batch/);
+  assert.doesNotMatch(e.d.innerHTML,/<img src=x/);
+  assert.equal(p.calls.filter(c=>c.options.method==='POST').length,0);
+});
+test('missing supplier displays setup blocker and no approval action',async()=>{
+  const detail={...detailFixture,review_allowed:false,missing_supplier_count:1,
+    blocking_reason:'Supplier setup is required. Create a new plan.',
+    candidates:[{...detailFixture.candidates[0],supplier_id:null,supplier_action:'creation_required'},detailFixture.candidates[1]]};
+  const p=await reviewPage(detail),e=p.elements;
+  assert.match(e.d.innerHTML,/Setup required/);
+  assert.match(e.d.innerHTML,/Supplier setup is required/);
+  assert.doesNotMatch(e.d.innerHTML,/Verify batch|Prepare approval/);
+  assert.equal(p.calls.length,2);
+});
+test('live verification displays exact configuration and requires explicit batch confirmation',async()=>{
+  const p=await reviewPage(),e=p.elements;
+  await p.batchAction();
+  assert.equal(p.calls.at(-1).url,reviewUrl+'/review');
+  assert.deepEqual(JSON.parse(p.calls.at(-1).options.body),{batch_id:reviewBatchId});
+  assert.match(e.d.innerHTML,/Verified accounting configuration/);
+  assert.match(e.d.innerHTML,/386,128\.60/);
+  assert.match(e.d.innerHTML,/130 INR \/ JOD/);
+  assert.match(e.d.innerHTML,/Prepare approval/);
+  assert.doesNotMatch(e.d.innerHTML,/<img src=x/);
+  const count=p.calls.length;
+  await p.confirm('wrong');
+  assert.equal(p.calls.length,count);
+  assert.match(e['review-error'].textContent,/exact batch ID/);
+  await p.confirm(reviewBatchId);
+  assert.equal(p.calls.at(-2).url,reviewUrl+'/approve');
+  assert.deepEqual(JSON.parse(p.calls.at(-2).options.body),{review_id:'d'.repeat(32),confirm:reviewBatchId});
+  assert.match(e.d.innerHTML,/Ready · approval expires/);
+  assert.match(e.d.innerHTML,/No debit notes or emails created/);
+  assert.equal(p.calls.at(-1).url,'/api/ledgermind/overview');
+  assert.equal(p.calls.filter(c=>c.options.method==='POST').length,2);
+});
+test('changed verification facts never offer approval',async()=>{
+  const p=await reviewPage(),e=p.elements;
+  p.responses[reviewUrl+'/review'].data={...verificationFixture,total_jod:'3001.00'};
+  await p.batchAction();
+  assert.match(e.d.innerHTML,/Review blocked/);
+  assert.doesNotMatch(e.d.innerHTML,/Prepare approval/);
+  assert.equal(p.calls.filter(c=>c.options.method==='POST').length,1);
+});
+test('approval conflict shows uncertainty and does not replay',async()=>{
+  const p=await reviewPage(),e=p.elements;
+  await p.batchAction();
+  p.responses[reviewUrl+'/approve']={code:409,data:{error:'Verification expired, replaced or used. Review again.'}};
+  await p.confirm(reviewBatchId);
+  assert.match(e.d.innerHTML,/Approval not confirmed/);
+  assert.match(e.d.innerHTML,/No automatic retry/);
+  assert.doesNotMatch(e.d.innerHTML,/Prepare approval/);
+  assert.equal(p.calls.filter(c=>c.url.endsWith('/approve')).length,1);
+});
+test('completed batch detail never offers review',async()=>{
+  const p=await reviewPage({...detailFixture,status:'Completed',review_allowed:false,
+    blocking_reason:'Batch is empty or already attempted. Review is unavailable.'});
+  assert.match(p.elements.d.innerHTML,/Completed/);
+  assert.doesNotMatch(p.elements.d.innerHTML,/Verify batch|Prepare approval/);
+  assert.equal(p.calls.length,2);
 });

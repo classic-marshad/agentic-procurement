@@ -1,5 +1,5 @@
 'use strict';
-// Read-only scans/history plus one explicit local plan-save POST. No posting or email actions.
+// Read-only scans/history and explicit local plan/review saves. No posting or email actions.
 (() => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '—').replace(/[&<>"']/g, c =>
@@ -32,7 +32,7 @@
   let historyError=false, scanError=false, greeted=false;
   const size=20;
   const selected=new Set();
-  let planBusy=false, planMessage='', scanExpiry=0;
+  let planBusy=false, reviewBusy=false, planMessage='', scanExpiry=0;
   // Integer fils (hundredths of JOD) for the existing two-decimal POC
   // contract; no floating-point sum or cap comparison.
   const cents=value=>{
@@ -171,6 +171,7 @@
   const line=(label,value)=>'<div class="line"><span>'+esc(label)+'</span><span class="n">'+esc(value)+'</span></div>';
   function details(r) {
     if(!r)return;
+    if(view==='batches')return openBatch(r);
     const name=r.supplier||r.supplier_id||r.po||r.batch_id;
     let body=columns[view].map(([label,key,kind])=>{
       const value=typeof key==='function'?key(r):r[key];
@@ -186,6 +187,124 @@
     $('d').innerHTML='<div class="sh"><h2>'+esc(name)+'</h2></div><div class="sb">'+body+'</div><div class="sf bar"><button id="modal-close" type="button">Close</button></div>';
     $('modal-close').onclick=()=>$('d').close();
     $('d').showModal();
+  }
+  // Only exact batch IDs and the server-issued verification ID are sent.
+  // The backend never returns the execution bearer token to this UI.
+  const batchPath=id=>'/api/ledgermind/batches/'+id;
+  const validBatch=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
+  async function batchRequest(id,action='',payload=null){
+    if(!validBatch(id))throw Error('Invalid batch ID.');
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),action?240000:20000);
+    try{
+      const options={method:action?'POST':'GET',credentials:'same-origin',cache:'no-store',
+        headers:{'X-Local-Chat':'1'},signal:controller.signal};
+      if(action){options.headers['Content-Type']='application/json';options.body=JSON.stringify(payload);}
+      const response=await fetch(batchPath(id)+(action?'/'+action:''),options);
+      const result=await response.json();
+      if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Batch request could not be confirmed.');
+      if(result.schema_version!==1||result.batch_id!==id||result.execution_authorized!==false)throw Error('Unexpected batch response.');
+      return result;
+    }finally{clearTimeout(timer);}
+  }
+  function batchDrawer(title,body,action='',handler=null,busy=false){
+    $('d').innerHTML='<div class="sh"><h2>'+esc(title)+'</h2></div><div class="sb batch-review-body">'+body+
+      '</div><div class="sf bar"><button id="modal-close" type="button"'+(busy?' disabled':'')+'>Close</button>'+
+      (action?'<button id="batch-action" type="button" class="p">'+esc(action)+'</button>':'')+'</div>';
+    $('modal-close').onclick=()=>$('d').close();
+    if(action)$('batch-action').onclick=handler;
+    if(!$('d').open)$('d').showModal();
+  }
+  function memberList(items){
+    return '<h3>Selected purchase orders</h3>'+items.map(item=>
+      '<div class="review-member"><b>'+esc(item.po)+'</b><span class="mute">'+esc(item.supplier)+'</span>'+
+      line('Potential adjustment','JOD '+money(item.amount_jod))+
+      line('ERPNext supplier',item.supplier_id||'Setup required')+
+      (item.status?line('Recorded status',item.status):'')+
+      (item.reference?line('Debit note',item.reference):'')+'</div>').join('');
+  }
+  function detailBody(detail){
+    return line('Batch ID',detail.batch_id)+line('Status',state(detail))+
+      line('Selected POs',detail.planned_count)+line('Planned total','JOD '+money(detail.planned_total_jod))+
+      line('Maximum amount','JOD '+money(detail.cap_jod))+line('Remaining cap','JOD '+money(detail.remaining_cap_jod))+
+      memberList(detail.candidates)+
+      '<p class="notice">'+esc(detail.blocking_reason||'Saved plan only. Verify live evidence and accounting configuration before preparing approval.')+'</p>';
+  }
+  async function openBatch(row){
+    if(reviewBusy||planBusy||!validBatch(row.batch_id))return;
+    reviewBusy=true;
+    batchDrawer('Batch details','<p role="status">Reading saved batch…</p>','',null,true);
+    try{
+      const detail=await batchRequest(row.batch_id);
+      if(!Array.isArray(detail.candidates)||detail.candidates.length!==detail.planned_count||
+          typeof detail.review_allowed!=='boolean')throw Error('Unexpected batch detail.');
+      batchDrawer('Batch details',detailBody(detail),detail.review_allowed?'Verify batch':'',
+        ()=>verifyBatch(detail));
+    }catch(err){
+      batchDrawer('Batch details','<p class="notice" role="alert">'+esc(err.message||'Could not read saved batch.')+'</p>');
+    }finally{reviewBusy=false;}
+  }
+  const exactMoney=value=>{
+    const m=/^(\d+)(?:\.(\d+))?$/.exec(String(value));
+    return m?m[1].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+(m[2]||'').padEnd(2,'0'):'—';
+  };
+  function verifiedBody(review){
+    const c=review.accounting_configuration;
+    return line('Batch ID',review.batch_id)+line('Verified total','JOD '+money(review.total_jod))+
+      line('Maximum amount','JOD '+money(review.max_total_jod))+
+      line('Illustrative INR total','INR '+exactMoney(review.total_company_currency_inr))+
+      '<h3>Verified accounting configuration</h3>'+
+      line('Company',c.company)+line('Payable account (JOD)',c.payable)+
+      line('Adjustment account (INR)',c.adjustment)+line('Cost center',c.cost_center)+
+      line('Adjustment item',c.item)+line('Illustrative exchange rate',c.rate+' INR / JOD')+
+      memberList(review.candidates)+
+      '<p class="notice">Local POC only. These are potential adjustments, not recovered cash. Finance must validate the illustrative exchange rate and accounting treatment. No stock movement, submission, supplier creation or email.</p>';
+  }
+  async function verifyBatch(detail){
+    if(reviewBusy||!detail.review_allowed)return;
+    reviewBusy=true;
+    batchDrawer('Verifying batch',detailBody(detail)+'<p role="status">Checking fresh Databricks evidence, ERPNext references, suppliers and accounting masters…</p>','',null,true);
+    try{
+      const review=await batchRequest(detail.batch_id,'review',{batch_id:detail.batch_id});
+      if(review.status!=='Verified'||!validBatch(review.review_id)||
+          !Number.isFinite(review.expires_in_seconds)||review.expires_in_seconds<=0||
+          !Array.isArray(review.candidates)||review.candidates.length!==detail.planned_count||
+          review.total_jod!==detail.planned_total_jod||review.max_total_jod!==detail.cap_jod||
+          review.candidates.some((r,i)=>r.po!==detail.candidates[i].po||r.supplier!==detail.candidates[i].supplier||
+            r.supplier_id!==detail.candidates[i].supplier_id||r.amount_jod!==detail.candidates[i].amount_jod)||
+          !review.accounting_configuration)throw Error('Verification no longer matches the displayed plan. Refresh and review again.');
+      const expiry=Date.now()+review.expires_in_seconds*1000;
+      batchDrawer('Verified batch',verifiedBody(review)+
+        '<h3>Prepare approval</h3><p>Verification is valid for '+Math.floor(review.expires_in_seconds/60)+' minutes. Type the exact batch ID below to confirm you reviewed these facts. This saves a time-limited Ready state only; execution is unavailable in this dashboard.</p>'+
+        '<label for="batch-confirm">Confirm batch ID</label><input id="batch-confirm" class="approval-input" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter batch ID">'+
+        '<div id="review-error" class="notice" role="alert" hidden></div>',
+        'Prepare approval',()=>approveBatch(review,expiry));
+      $('batch-confirm').focus();
+    }catch(err){
+      batchDrawer('Review blocked','<p class="notice" role="alert">'+esc(err.message||'Verification could not be confirmed.')+'</p>'+
+        '<p>Refresh Batches and inspect current records before reviewing again.</p>');
+    }finally{reviewBusy=false;}
+  }
+  async function approveBatch(review,expiry){
+    if(reviewBusy)return;
+    const error=message=>{$('review-error').hidden=false;text('review-error',message);};
+    if(Date.now()>=expiry){error('Verification expired. Close and verify again.');return;}
+    if($('batch-confirm').value.trim()!==review.batch_id){error('Enter the exact batch ID. No approval was saved.');return;}
+    reviewBusy=true;
+    batchDrawer('Preparing approval',verifiedBody(review)+'<p role="status">Rechecking the verified facts and saving the local approval…</p>','',null,true);
+    try{
+      const result=await batchRequest(review.batch_id,'approve',{review_id:review.review_id,confirm:review.batch_id});
+      if(result.status!=='Ready'||result.total_jod!==review.total_jod||
+          !Number.isFinite(result.expires_in_seconds)||result.expires_in_seconds<=0)throw Error('Approval result could not be verified.');
+      batchDrawer('Approval prepared',verifiedBody(review)+
+        '<p class="notice" role="status">Ready · approval expires in '+Math.floor(result.expires_in_seconds/60)+' minutes. No debit notes or emails created. Execution is not available in this dashboard.</p>');
+      planMessage='Batch '+review.batch_id+' is Ready for separate execution review; no debit notes or emails created.';
+    }catch(err){
+      batchDrawer('Approval not confirmed','<p class="notice" role="alert">'+esc(err.message||'Approval could not be confirmed.')+'</p>'+
+        '<p>Check the saved batch status before attempting another review. No automatic retry.</p>');
+      planMessage='Approval outcome not confirmed. Refresh Batches before reviewing again.';
+    }finally{
+      reviewBusy=false;await refresh();
+    }
   }
   function openPlan(){
     if(!selected.size||planBusy)return;
@@ -282,7 +401,7 @@
   $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
   $('views').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&Object.hasOwn(views,b.dataset.view)){view=b.dataset.view;filter='';page=0;$('q').value='';render();}};
   $('seg').onclick=e=>{const b=e.target.closest('[data-filter]');if(b){filter=b.dataset.filter;page=0;render();}};
-  $('rows').onclick=e=>{const b=e.target.closest('[data-info]');if(b&&Object.hasOwn(b.dataset,'info')&&!planBusy)details(visible()[Number(b.dataset.info)]);};
+  $('rows').onclick=e=>{const b=e.target.closest('[data-info]');if(b&&Object.hasOwn(b.dataset,'info')&&!planBusy&&!reviewBusy)return details(visible()[Number(b.dataset.info)]);};
   $('rows').onchange=e=>{
     const box=e.target.closest('[data-select]');
     if(!box||view!=='candidates'||!selectable())return;
@@ -298,7 +417,7 @@
   };
   $('clear-selection').onclick=()=>{if(!planBusy){selected.clear();render();}};
   $('plan-selected').onclick=openPlan;
-  $('d').oncancel=e=>{if(planBusy)e.preventDefault();};
+  $('d').oncancel=e=>{if(planBusy||reviewBusy)e.preventDefault();};
   $('q').oninput=()=>{page=0;render();};
   $('prev').onclick=()=>{page--;render();};$('next').onclick=()=>{page++;render();};
   $('refresh').onclick=refresh;$('ref').onclick=scan;

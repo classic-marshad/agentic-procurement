@@ -1,11 +1,11 @@
-"""Local journal overview, explicit candidate scan and unapproved selected batch plan.
+"""Local journal overview, candidate planning and explicit batch review.
 
 The overview has no ERP/warehouse calls. The separate scan reads the ranked
 warehouse report and exact ERPNext references, but cannot authorize writes.
 
 Overview and scan never instantiate write-capable journal stores. Each existing
 database is read in a separate SQLite read transaction. The overview is historical,
-not a cross-database snapshot. Only an explicit validated plan POST saves a plan.
+not a cross-database snapshot. Explicit validated POSTs save plans or reviews only.
 """
 import json
 import os
@@ -35,6 +35,9 @@ SCAN_TTL = 900
 MAX_SCAN_SESSIONS = 64
 # Bounded process-local server-side scan evidence, never in the session cookie.
 _scans = {}
+# One bounded, expiring verification per local session; never store in cookies.
+_review_previews = {}
+REVIEW_TTL = 900
 WRITE_FLAGS = ('LEDGERMIND_POSTING_DRAFTS', 'LEDGERMIND_AUTO_SUBMIT',
                'LEDGERMIND_BATCH_EXECUTE', 'LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')
 DISPLAY_FIELDS = ('po_total_value_JOD', 'invoice_value_JOD', 'overbilled_JOD',
@@ -138,53 +141,58 @@ def _operations(db):
     return section
 
 
+def _plan_summary(db, row):
+    has_runs = _table(db, 'batch_runs')
+    has_items = _table(db, 'batch_run_items')
+    batch_id = _batch(row['batch_id'])
+    payload, digest = row.pop('payload'), row.pop('payload_sha256')
+    if not secrets.compare_digest(batches._digest(payload), digest):
+        raise ValueError('Saved plan checksum mismatch.')
+    plan = json.loads(payload)
+    if (plan['schema_version'] != 1 or plan['batch_id'] != batch_id
+            or plan['currency'] != 'JOD' or plan['execution_authorized'] is not False):
+        raise ValueError('Invalid saved plan.')
+    candidates = plan['candidates']
+    count = plan['selected_count']
+    cap = batches._limits(plan['requested_count'], plan['max_total_jod'], plan['scan_limit'])
+    if (type(count) is not int or not isinstance(candidates, list)
+            or not 0 <= count == len(candidates) <= plan['requested_count']
+            or plan['status'] != ('Planned' if count else 'Empty')
+            or len({_po(item['po']) for item in candidates}) != count):
+        raise ValueError('Invalid saved plan candidate count.')
+    total = sum((_amount(item['amount_jod']) for item in candidates), Decimal('0.00'))
+    if (total > cap or total != Decimal(plan['total_potential_recovery_jod'])
+            or cap - total != Decimal(plan['remaining_cap_jod'])):
+        raise ValueError('Invalid saved plan totals.')
+    row.update(status=plan['status'], planned_count=count, planned_total_jod=str(total),
+               cap_jod=str(cap), recorded_submitted_count=0, updated=row['created'], expired=False)
+    items = []
+    run = db.execute('SELECT status,updated,expires FROM batch_runs WHERE batch_id=?',
+                     (batch_id,)).fetchone() if has_runs else None
+    if run:
+        if not has_items or not count:
+            raise ValueError('Incomplete execution journal.')
+        items = db.execute('SELECT po,status,amount_jod,reference FROM batch_run_items WHERE batch_id=? ORDER BY ordinal LIMIT ?',
+                           (batch_id, batches.MAX_BATCH_SIZE + 1)).fetchall()
+        if [(item['po'], _amount(item['amount_jod'])) for item in items] != [
+                (item['po'], _amount(item['amount_jod'])) for item in candidates]:
+            raise ValueError('Batch items differ from plan.')
+        states = [_state(item['status'], ITEM_STATES) for item in items]
+        status = _state(run['status'], RUN_STATES)
+        if (status == 'Completed' and any(s != 'Submitted' for s in states)
+                or status == 'Ready' and any(s != 'Pending' for s in states)
+                or status == 'Stopped' and ('Processing' in states or all(s == 'Submitted' for s in states))):
+            raise ValueError('Inconsistent batch state.')
+        row.update(status=status, updated=run['updated'], recorded_submitted_count=states.count('Submitted'),
+                   expired=status == 'Ready' and run['expires'] <= time())
+    return row, dict(plan, plan_sha256=digest), items
+
+
 def _plans(db):
     section = _recent(db, 'batch_plans', '''
         SELECT batch_id,payload,payload_sha256,created FROM batch_plans
         ORDER BY created DESC,batch_id LIMIT ?''', BATCH_LIMIT)
-    has_runs = _table(db, 'batch_runs')
-    has_items = _table(db, 'batch_run_items')
-    for row in section['rows']:
-        batch_id = _batch(row['batch_id'])
-        payload, digest = row.pop('payload'), row.pop('payload_sha256')
-        if not secrets.compare_digest(batches._digest(payload), digest):
-            raise ValueError('Saved plan checksum mismatch.')
-        plan = json.loads(payload)
-        if (plan['schema_version'] != 1 or plan['batch_id'] != batch_id
-                or plan['currency'] != 'JOD' or plan['execution_authorized'] is not False):
-            raise ValueError('Invalid saved plan.')
-        candidates = plan['candidates']
-        count = plan['selected_count']
-        cap = batches._limits(plan['requested_count'], plan['max_total_jod'], plan['scan_limit'])
-        if (type(count) is not int or not isinstance(candidates, list)
-                or not 0 <= count == len(candidates) <= plan['requested_count']
-                or plan['status'] != ('Planned' if count else 'Empty')
-                or len({_po(item['po']) for item in candidates}) != count):
-            raise ValueError('Invalid saved plan candidate count.')
-        total = sum((_amount(item['amount_jod']) for item in candidates), Decimal('0.00'))
-        if (total > cap or total != Decimal(plan['total_potential_recovery_jod'])
-                or cap - total != Decimal(plan['remaining_cap_jod'])):
-            raise ValueError('Invalid saved plan totals.')
-        row.update(status=plan['status'], planned_count=count, planned_total_jod=str(total),
-                   cap_jod=str(cap), recorded_submitted_count=0, updated=row['created'], expired=False)
-        run = db.execute('SELECT status,updated,expires FROM batch_runs WHERE batch_id=?',
-                         (batch_id,)).fetchone() if has_runs else None
-        if run:
-            if not has_items or not count:
-                raise ValueError('Incomplete execution journal.')
-            items = db.execute('SELECT po,status,amount_jod FROM batch_run_items WHERE batch_id=? ORDER BY ordinal LIMIT ?',
-                               (batch_id, batches.MAX_BATCH_SIZE + 1)).fetchall()
-            if [(item['po'], _amount(item['amount_jod'])) for item in items] != [
-                    (item['po'], _amount(item['amount_jod'])) for item in candidates]:
-                raise ValueError('Batch items differ from plan.')
-            states = [_state(item['status'], ITEM_STATES) for item in items]
-            status = _state(run['status'], RUN_STATES)
-            if (status == 'Completed' and any(s != 'Submitted' for s in states)
-                    or status == 'Ready' and any(s != 'Pending' for s in states)
-                    or status == 'Stopped' and ('Processing' in states or all(s == 'Submitted' for s in states))):
-                raise ValueError('Inconsistent batch state.')
-            row.update(status=status, updated=run['updated'], recorded_submitted_count=states.count('Submitted'),
-                       expired=status == 'Ready' and run['expires'] <= time())
+    section['rows'] = [_plan_summary(db, row)[0] for row in section['rows']]
     return section
 
 
@@ -458,6 +466,206 @@ def api_plan():
         return {'error': str(exc)}, 409
     except Exception:
         return {'error': 'Plan save or validation could not be confirmed. Refresh Batches to check for a saved plan before scanning again.'}, 503
+    finally:
+        _scan_lock.release()
+
+
+def _batch_record(root, batch_id):
+    """One exact immutable plan plus journal state, all through a read-only transaction."""
+    _batch(batch_id)
+    with _read_db(root / 'ledgermind-batches.sqlite3') as db:
+        if not _table(db, 'batch_plans'):
+            return None
+        row = db.execute('SELECT batch_id,payload,payload_sha256,created FROM batch_plans WHERE batch_id=?',
+                         (batch_id,)).fetchone()
+        return _plan_summary(db, dict(row)) if row else None
+
+
+def _detail(root, batch_id):
+    record = _batch_record(root, batch_id)
+    if record is None:
+        return None
+    summary, plan, items = record
+    members = []
+    for index, item in enumerate(plan['candidates']):
+        action = item['supplier_action']
+        supplier, supplier_id = item['supplier'], item['supplier_id']
+        if (not isinstance(supplier, str) or not supplier.strip()
+                or action not in ('existing', 'creation_required')
+                or (action == 'existing' and (not isinstance(supplier_id, str) or not supplier_id.strip()))
+                or (action == 'creation_required' and supplier_id is not None)):
+            raise ValueError('Invalid saved supplier identity.')
+        saved = items[index] if items else None
+        ref = saved['reference'] if saved else None
+        if ref is not None:
+            _ref(ref)
+        members.append(dict(po=item['po'], supplier=supplier, supplier_id=supplier_id,
+                            supplier_action=action, amount_jod=str(_amount(item['amount_jod'])),
+                            status=saved['status'] if saved else 'Planned', reference=ref))
+    missing = sum(item['supplier_action'] == 'creation_required' for item in members)
+    if summary['status'] not in ('Planned', 'Ready'):
+        reason = 'Batch is empty or already attempted. Review is unavailable.'
+    elif missing:
+        reason = 'Supplier setup is required. This saved plan cannot be approved; review supplier setup separately and create a new plan.'
+    else:
+        reason = None
+    return dict(schema_version=1, **summary, candidates=members, missing_supplier_count=missing,
+                remaining_cap_jod=str(Decimal(plan['remaining_cap_jod'])),
+                execution_authorized=False, review_allowed=reason is None, blocking_reason=reason)
+
+
+class _ReviewPlans:
+    def __init__(self, root):
+        self.root = root
+
+    def get(self, batch_id):
+        record = _batch_record(self.root, batch_id)
+        return record[1] if record else None
+
+
+class _ReviewOperations:
+    def __init__(self, root):
+        self.root = root
+
+    def get(self, po):
+        return {'po': po} if _claimed_pos(self.root, {po}) else None
+
+
+class _ReviewRuns:
+    """Read prior state without initializing a journal; lazily write only on approval."""
+    def __init__(self, root, *, deadline=None):
+        self.path = root / 'ledgermind-batches.sqlite3'
+        self.deadline = deadline
+
+    def get(self, batch_id):
+        with _read_db(self.path) as db:
+            if not _table(db, 'batch_runs'):
+                return None
+            row = db.execute('SELECT status,token FROM batch_runs WHERE batch_id=?', (batch_id,)).fetchone()
+            return dict(row) if row else None
+
+    def prepare(self, plan, token, expires, review, *, expected_token):
+        _review_flags()
+        if self.deadline is not None and monotonic() >= self.deadline:
+            raise PlanConflict('Verification expired during revalidation. Review again.')
+        # The compare-and-prepare transaction rejects concurrent replacement or
+        # attempted batches, including CLI activity outside the server lock.
+        execution.BatchRuns(self.path).prepare(plan, token, expires, review, expected_token=expected_token)
+
+
+def _review_flags():
+    if any(os.getenv(key, '0') != '0' for key in WRITE_FLAGS):
+        raise PlanConflict('Disable all five LedgerMind write flags before reviewing or approving.')
+
+
+def _review_failure(exc):
+    # Only expose controlled messages; no remote paths, SQL, account credentials,
+    # raw provider responses or bearer tokens.
+    if isinstance(exc, PlanConflict):
+        return {'error': str(exc)}, 409
+    if isinstance(exc, ValueError):
+        message = str(exc)
+        if 'existing verified suppliers' in message:
+            return {'error': 'Supplier setup is required. Create a new plan after separately reviewing setup.'}, 409
+        if ('configuration' in message.lower() or 'exchange rate' in message.lower()):
+            return {'error': 'Accounting configuration could not be verified or changed. Check the local POC settings and review again.'}, 409
+        if ('reference' in message.lower() or 'evidence' in message.lower()
+                or 'supplier' in message.lower() or message.startswith(batches._SNAPSHOT_BLOCKS)):
+            return {'error': 'PO evidence, supplier or existing references failed verification. Scan and replan if needed.'}, 409
+        if ('review' in message.lower() or 'attempted' in message.lower()):
+            return {'error': 'Batch or approval state changed. Refresh and review again; do not replay.'}, 409
+    return {'error': 'Review could not be confirmed. Refresh Batches and check local configuration, journals and source connections.'}, 503
+
+
+@bp.get('/api/ledgermind/batches/<batch_id>')
+def api_batch_detail(batch_id):
+    if not session.get('sid') or request.headers.get('X-Local-Chat') != '1':
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    if not re.fullmatch(r'[a-f0-9]{32}', batch_id):
+        return {'error': 'Invalid batch ID.'}, 400
+    try:
+        detail = _detail(INSTANCE_DIRECTORY, batch_id)
+        return detail if detail is not None else ({'error': 'Saved batch not found.'}, 404)
+    except Exception:
+        return {'error': 'Saved batch details could not be validated. Refresh or inspect the local journal.'}, 503
+
+
+@bp.post('/api/ledgermind/batches/<batch_id>/review')
+def api_batch_review(batch_id):
+    if not session.get('sid') or request.headers.get('X-Local-Chat') != '1':
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    if not re.fullmatch(r'[a-f0-9]{32}', batch_id) or request.get_json(silent=True) != {'batch_id': batch_id}:
+        return {'error': 'Exact batch ID required.'}, 400
+    if not _scan_lock.acquire(blocking=False):
+        return {'error': 'Another scan or review is running. Try again later.'}, 429
+    try:
+        sid = session['sid']
+        _review_previews.pop(sid, None)
+        for key in list(_review_previews):
+            if _review_previews[key]['expires'] <= monotonic():
+                del _review_previews[key]
+        _review_flags()
+        detail = _detail(INSTANCE_DIRECTORY, batch_id)
+        if detail is None:
+            return {'error': 'Saved batch not found.'}, 404
+        if not detail['review_allowed']:
+            raise PlanConflict(detail['blocking_reason'])
+        root = INSTANCE_DIRECTORY
+        api = ERPNext()
+        plan, review, prior_token = execution.verify_batch(
+            api, _ReviewOperations(root), _ReviewPlans(root), _ReviewRuns(root), batch_id)
+        _review_flags()
+        while len(_review_previews) >= MAX_SCAN_SESSIONS:
+            del _review_previews[next(iter(_review_previews))]
+        review_id = secrets.token_hex(16)
+        cfg = review['configuration']
+        _review_previews[sid] = dict(review_id=review_id, batch_id=batch_id, expires=monotonic()+REVIEW_TTL,
+                                     base=api.base, review=review, prior_token=prior_token)
+        return dict(schema_version=1, batch_id=batch_id, status='Verified',
+                    review_id=review_id, expires_in_seconds=REVIEW_TTL, execution_authorized=False,
+                    max_total_jod=plan['max_total_jod'], total_jod=review['total_jod'],
+                    total_company_currency_inr=format(Decimal(review['total_jod'])*cfg['rate'], 'f'),
+                    accounting_configuration={**cfg, 'rate': format(cfg['rate'], 'f')},
+                    candidates=[{key: item[key] for key in ('po','supplier','supplier_id','amount_jod')}
+                                for item in plan['candidates']])
+    except Exception as exc:
+        return _review_failure(exc)
+    finally:
+        _scan_lock.release()
+
+
+@bp.post('/api/ledgermind/batches/<batch_id>/approve')
+def api_batch_approve(batch_id):
+    if not session.get('sid') or request.headers.get('X-Local-Chat') != '1':
+        return {'error': 'Open the local LedgerMind dashboard first.'}, 403
+    data = request.get_json(silent=True)
+    if (not re.fullmatch(r'[a-f0-9]{32}', batch_id) or not isinstance(data, dict)
+            or set(data) != {'review_id','confirm'} or data['confirm'] != batch_id
+            or not isinstance(data['review_id'], str) or not re.fullmatch(r'[a-f0-9]{32}', data['review_id'])):
+        return {'error': 'Current verification and exact batch ID confirmation required.'}, 400
+    if not _scan_lock.acquire(blocking=False):
+        return {'error': 'Another scan or review is running. Refresh before continuing.'}, 429
+    try:
+        sid = session['sid']
+        preview = _review_previews.get(sid)
+        if (not preview or preview['expires'] <= monotonic() or preview['batch_id'] != batch_id
+                or not secrets.compare_digest(preview['review_id'],data['review_id'])):
+            raise PlanConflict('Verification expired, replaced or used. Review again.')
+        _review_flags()
+        del _review_previews[sid]  # One approval attempt, even after uncertain persistence.
+        api = ERPNext()
+        if api.base != preview['base']:
+            raise PlanConflict('ERPNext instance changed. Review again.')
+        root = INSTANCE_DIRECTORY
+        result = execution.review_batch(api, _ReviewOperations(root), _ReviewPlans(root),
+                                        _ReviewRuns(root, deadline=preview['expires']), batch_id, expected=preview)
+        # Never publish the CLI bearer token in a dashboard response or browser
+        # storage. Future UI execution needs its own separate explicit control.
+        return dict(schema_version=1, batch_id=batch_id, status=result['status'],
+                    expires_in_seconds=result['expires_in_seconds'], execution_authorized=False,
+                    total_jod=result['total_jod']), 201
+    except Exception as exc:
+        return _review_failure(exc)
     finally:
         _scan_lock.release()
 
