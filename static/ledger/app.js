@@ -1,5 +1,5 @@
 'use strict';
-// Read-only scans/history and explicit local plan/review saves. No posting or email actions.
+// Local scans, planning, review and separately confirmed dedicated-mode execution. No email actions.
 (() => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '—').replace(/[&<>"']/g, c =>
@@ -53,6 +53,9 @@
     const issues=[];
     if(historyError) issues.push('Saved journals could not be read. Refresh records to try again.');
     if(scanError) issues.push('Candidate scan unavailable. Check the POC configuration and source connections, then scan again.');
+    if(snapshot?.execution_mode) issues.push(snapshot.execution_enabled?
+      'Dedicated local execution mode · posting enabled, email disabled. Scan and planning unavailable. Stop other workers.':
+      'Dedicated execution mode is misconfigured. Execution blocked.');
     if(planMessage) issues.push(planMessage);
     $('notice').hidden=!issues.length; text('notice',issues.join(' '));
   }
@@ -121,7 +124,7 @@
     $('prev').disabled=page===0;
     $('next').disabled=(page+1)*size>=matching.length;
     $('refresh').disabled=historyBusy;
-    $('ref').disabled=scanBusy||planBusy;
+    $('ref').disabled=scanBusy||planBusy||Boolean(snapshot?.execution_mode);
     const selectedCount=selectedRows().length;
     $('dock').hidden=view!=='candidates'||selectedCount===0;
     const hiddenCount=selectedCount-shown.filter(r=>selected.has(r.po)).length;
@@ -131,6 +134,7 @@
     $('clear-selection').disabled=planBusy;
     if(selectColumn&&$('select-page')) $('select-page').indeterminate=!allChecked&&shown.some(r=>selected.has(r.po));
     document.documentElement.dataset.selection=$('dock').hidden?'none':'active';
+    document.documentElement.dataset.executionMode=snapshot?.execution_mode?'dedicated':'normal';
   }
   async function read(path, milliseconds) {
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),milliseconds);
@@ -156,7 +160,7 @@
     finally {historyBusy=false;render();}
   }
   async function scan() {
-    if(scanBusy||planBusy)return;
+    if(scanBusy||planBusy||snapshot?.execution_mode)return;
     selected.clear();scanExpiry=0;planMessage='';
     view='candidates';filter='';page=0;$('q').value='';
     scanBusy=true;scanError=false;candidates=null;render();
@@ -194,7 +198,7 @@
   const validBatch=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
   async function batchRequest(id,action='',payload=null){
     if(!validBatch(id))throw Error('Invalid batch ID.');
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),action?240000:20000);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),action==='execute'?900000:action?240000:20000);
     try{
       const options={method:action?'POST':'GET',credentials:'same-origin',cache:'no-store',
         headers:{'X-Local-Chat':'1'},signal:controller.signal};
@@ -226,8 +230,9 @@
     return line('Batch ID',detail.batch_id)+line('Status',state(detail))+
       line('Selected POs',detail.planned_count)+line('Planned total','JOD '+money(detail.planned_total_jod))+
       line('Maximum amount','JOD '+money(detail.cap_jod))+line('Remaining cap','JOD '+money(detail.remaining_cap_jod))+
+      (detail.recorded_submitted_total_jod!==undefined?line('Recorded submitted adjustment','JOD '+money(detail.recorded_submitted_total_jod)):'')+
       memberList(detail.candidates)+
-      '<p class="notice">'+esc(detail.blocking_reason||'Saved plan only. Verify live evidence and accounting configuration before preparing approval.')+'</p>';
+      '<p class="notice">'+esc((detail.status==='Completed'?'Recorded completed batch. Amounts are potential adjustments, not cash recovered.':detail.blocking_reason)||'Saved plan only. Verify live evidence and accounting configuration before preparing approval.')+'</p>';
   }
   async function openBatch(row){
     if(reviewBusy||planBusy||!validBatch(row.batch_id))return;
@@ -237,8 +242,9 @@
       const detail=await batchRequest(row.batch_id);
       if(!Array.isArray(detail.candidates)||detail.candidates.length!==detail.planned_count||
           typeof detail.review_allowed!=='boolean')throw Error('Unexpected batch detail.');
-      batchDrawer('Batch details',detailBody(detail),detail.review_allowed?'Verify batch':'',
-        ()=>verifyBatch(detail));
+      const canExecute=detail.status==='Ready'&&detail.execution_available===true&&validBatch(detail.execution_id)&&detail.execution_review;
+      batchDrawer('Batch details',detailBody(detail),canExecute?'Review execution':detail.review_allowed?'Verify batch':'',
+        ()=>canExecute?confirmExecution(detail.execution_review,detail.execution_id):verifyBatch(detail));
     }catch(err){
       batchDrawer('Batch details','<p class="notice" role="alert">'+esc(err.message||'Could not read saved batch.')+'</p>');
     }finally{reviewBusy=false;}
@@ -247,7 +253,7 @@
     const m=/^(\d+)(?:\.(\d+))?$/.exec(String(value));
     return m?m[1].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+(m[2]||'').padEnd(2,'0'):'—';
   };
-  function verifiedBody(review){
+  function verifiedBody(review,posting=false){
     const c=review.accounting_configuration;
     return line('Batch ID',review.batch_id)+line('Verified total','JOD '+money(review.total_jod))+
       line('Maximum amount','JOD '+money(review.max_total_jod))+
@@ -257,7 +263,7 @@
       line('Adjustment account (INR)',c.adjustment)+line('Cost center',c.cost_center)+
       line('Adjustment item',c.item)+line('Illustrative exchange rate',c.rate+' INR / JOD')+
       memberList(review.candidates)+
-      '<p class="notice">Local POC only. These are potential adjustments, not recovered cash. Finance must validate the illustrative exchange rate and accounting treatment. No stock movement, submission, supplier creation or email.</p>';
+      '<p class="notice">Local POC only. These are potential adjustments, not recovered cash. Finance must validate the illustrative exchange rate and accounting treatment. No stock movement, supplier creation or email.'+(posting?'':' No submission during review.')+'</p>';
   }
   async function verifyBatch(detail){
     if(reviewBusy||!detail.review_allowed)return;
@@ -274,7 +280,7 @@
           !review.accounting_configuration)throw Error('Verification no longer matches the displayed plan. Refresh and review again.');
       const expiry=Date.now()+review.expires_in_seconds*1000;
       batchDrawer('Verified batch',verifiedBody(review)+
-        '<h3>Prepare approval</h3><p>Verification is valid for '+Math.floor(review.expires_in_seconds/60)+' minutes. Type the exact batch ID below to confirm you reviewed these facts. This saves a time-limited Ready state only; execution is unavailable in this dashboard.</p>'+
+        '<h3>Prepare approval</h3><p>Verification is valid for '+Math.floor(review.expires_in_seconds/60)+' minutes. Type the exact batch ID below to confirm you reviewed these facts. This saves a time-limited Ready state only; submission requires a separate confirmation in dedicated execution mode.</p>'+
         '<label for="batch-confirm">Confirm batch ID</label><input id="batch-confirm" class="approval-input" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter batch ID">'+
         '<div id="review-error" class="notice" role="alert" hidden></div>',
         'Prepare approval',()=>approveBatch(review,expiry));
@@ -295,8 +301,10 @@
       const result=await batchRequest(review.batch_id,'approve',{review_id:review.review_id,confirm:review.batch_id});
       if(result.status!=='Ready'||result.total_jod!==review.total_jod||
           !Number.isFinite(result.expires_in_seconds)||result.expires_in_seconds<=0)throw Error('Approval result could not be verified.');
+      const canExecute=result.execution_available===true&&validBatch(result.execution_id);
       batchDrawer('Approval prepared',verifiedBody(review)+
-        '<p class="notice" role="status">Ready · approval expires in '+Math.floor(result.expires_in_seconds/60)+' minutes. No debit notes or emails created. Execution is not available in this dashboard.</p>');
+        '<p class="notice" role="status">Ready · approval expires in '+Math.floor(result.expires_in_seconds/60)+' minutes. No debit notes or emails created. '+(canExecute?'Separate execution confirmation is required.':'Execution is not available in normal mode.')+'</p>',
+        canExecute?'Review execution':'',()=>confirmExecution(review,result.execution_id));
       planMessage='Batch '+review.batch_id+' is Ready for separate execution review; no debit notes or emails created.';
     }catch(err){
       batchDrawer('Approval not confirmed','<p class="notice" role="alert">'+esc(err.message||'Approval could not be confirmed.')+'</p>'+
@@ -305,6 +313,45 @@
     }finally{
       reviewBusy=false;await refresh();
     }
+  }
+  function confirmExecution(review,executionId){
+    if(reviewBusy||!validBatch(executionId))return;
+    batchDrawer('Confirm batch submission',verifiedBody(review,true)+
+      '<h3>Execute in local ERPNext</h3><p>This will create and submit one debit note for each verified PO, sequentially. No email, PDF, supplier creation or stock movement. Stop all other chat and processing workers before proceeding.</p>'+
+      '<label for="batch-confirm">Type the exact batch ID again</label><input id="batch-confirm" class="approval-input" maxlength="32" autocomplete="off" spellcheck="false">'+
+      '<p><label><input id="execute-ack" type="checkbox"> I stopped other workers and explicitly authorize these local test debit note submissions.</label></p>'+
+      '<div id="review-error" class="notice" role="alert" hidden></div>',
+      'Submit debit notes',()=>executeBatch(review,executionId));
+    $('batch-confirm').focus();
+  }
+  async function executeBatch(review,executionId){
+    if(reviewBusy)return;
+    if($('batch-confirm').value!==review.batch_id||!$('execute-ack').checked){
+      $('review-error').hidden=false;text('review-error','Enter exact batch ID and confirm stopped workers and submission authorization.');return;
+    }
+    reviewBusy=true;
+    batchDrawer('Executing batch',memberList(review.candidates)+'<p role="status">Creating and verifying submitted debit notes in sequence. Do not close, repeat or start another process. Inspect saved status if the connection is interrupted.</p><p id="execution-progress" role="status">Waiting for the saved execution journal…</p>','',null,true);
+    let polling=true,timer;
+    async function poll(){
+      if(!polling)return;
+      try {
+        const progress=await batchRequest(review.batch_id);
+        if(polling&&$('execution-progress'))text('execution-progress','Saved status: '+state(progress)+' · '+progress.recorded_submitted_count+' / '+progress.planned_count+' recorded submitted.');
+      } catch {
+        if(polling&&$('execution-progress'))text('execution-progress','Status refresh unavailable; execution may still be running.');
+      } finally{if(polling)timer=setTimeout(poll,3000);}
+    }
+    timer=setTimeout(poll,3000);
+    try{
+      const result=await batchRequest(review.batch_id,'execute',{confirm:review.batch_id,execution_id:executionId,workers_stopped:true,authorize_submission:true});
+      if(!['Completed','Stopped'].includes(result.status)||!Array.isArray(result.candidates))throw Error('Execution outcome could not be verified.');
+      batchDrawer('Batch '+result.status,detailBody(result)+'<p class="notice">'+
+        (result.status==='Completed'?'Recorded submitted debit notes verified by the execution engine. No email sent.':'Stopped: inspect individual PO operations and ERPNext. Pending items were not attempted. Do not replay.')+'</p>');
+      planMessage='Batch '+review.batch_id+' · '+result.status+'. Inspect saved references; no email sent.';
+    }catch(err){
+      batchDrawer('Execution not confirmed','<p class="notice" role="alert">'+esc(err.message||'Execution outcome uncertain.')+'</p><p>Inspect saved batch status and ERPNext. Do not replay or create another plan for these POs until reconciled.</p>');
+      planMessage='Execution outcome not confirmed. Inspect saved batch status and ERPNext; do not replay.';
+    }finally{polling=false;clearTimeout(timer);reviewBusy=false;await refresh();}
   }
   function openPlan(){
     if(!selected.size||planBusy)return;

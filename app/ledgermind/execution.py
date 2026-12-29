@@ -248,7 +248,7 @@ def execute_batch(api, operations, plans, runs, batch_id, *, approval, authorize
     if authorized is not True or any(os.getenv(k) != '1' for k in
             ('LEDGERMIND_BATCH_EXECUTE', 'LEDGERMIND_POSTING_DRAFTS', 'LEDGERMIND_AUTO_SUBMIT')):
         raise ValueError('Batch execution requires explicit authorization and all three posting flags.')
-    if os.getenv('LEDGERMIND_EMAIL_SEND', '0') != '0':
+    if any(os.getenv(key, '0') != '0' for key in ('LEDGERMIND_EMAIL_SEND', 'LEDGERMIND_BATCH_EMAIL_SEND')):
         raise ValueError('Keep email sending disabled during batch execution.')
     if not isinstance(approval, str) or not re.fullmatch(r'[a-f0-9]{64}', approval):
         raise ValueError('A current batch review approval token is required.')

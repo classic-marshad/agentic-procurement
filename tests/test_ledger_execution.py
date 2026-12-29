@@ -143,8 +143,9 @@ class BatchExecutionTests(unittest.TestCase):
                     self.execute(review)
             with self.assertRaises(ValueError):
                 self.execute(review, authorized=False)
-            with patch.dict('os.environ', LEDGERMIND_EMAIL_SEND='1'), self.assertRaises(ValueError):
-                self.execute(review)
+            for flag in ('LEDGERMIND_EMAIL_SEND','LEDGERMIND_BATCH_EMAIL_SEND'):
+                with patch.dict('os.environ', {flag:'1'}), self.assertRaises(ValueError):
+                    self.execute(review)
         self.no_writes()
 
     def test_approval_wrong_expired_replaced(self):

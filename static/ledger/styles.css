@@ -1183,3 +1183,7 @@ progress.track::-moz-progress-bar { background: var(--teal); border-radius: 5px;
 .review-member > b, .review-member > .mute { display: block; margin-bottom: 5px; }
 .review-member .line { padding: 7px 0; }
 #batch-confirm { background: var(--card); color: var(--ink); }
+
+/* Dedicated posting mode intentionally excludes the legacy chat interface. */
+[data-execution-mode="dedicated"] a.button-link[href="/"],
+[data-execution-mode="dedicated"] a.full-chat[href="/"] { display: none; }

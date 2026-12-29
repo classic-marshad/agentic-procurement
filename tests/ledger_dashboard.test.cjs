@@ -29,7 +29,7 @@ async function page(){
     close(){this.open=false;}
   }
   const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element()]));
-  for(const id of ['modal-close','select-page','plan-cap','plan-error','save-plan','batch-action','batch-confirm','review-error']) elements[id]=new Element();
+  for(const id of ['modal-close','select-page','plan-cap','plan-error','save-plan','batch-action','batch-confirm','review-error','execute-ack']) elements[id]=new Element();
   const root=new Element(),calls=[],responses={
     '/api/ledgermind/overview':{code:200,data:fixture},
     '/api/ledgermind/candidates':{code:200,data:scanFixture}
@@ -280,4 +280,50 @@ test('completed batch detail never offers review',async()=>{
   assert.match(p.elements.d.innerHTML,/Completed/);
   assert.doesNotMatch(p.elements.d.innerHTML,/Verify batch|Prepare approval/);
   assert.equal(p.calls.length,2);
+});
+const executionId='e'.repeat(32);
+const completedFixture={...detailFixture,status:'Completed',review_allowed:false,execution_available:false,
+  recorded_submitted_count:2,recorded_submitted_total_jod:'2970.22',
+  candidates:detailFixture.candidates.map((item,i)=>({...item,status:'Submitted',reference:'ACC-PINV-2026-0000'+(i+1)}))};
+async function executionPage(){
+  const p=await reviewPage();
+  p.responses[reviewUrl+'/approve'].data={...p.responses[reviewUrl+'/approve'].data,execution_available:true,execution_id:executionId};
+  p.responses[reviewUrl+'/execute']={code:200,data:completedFixture};
+  await p.batchAction();await p.confirm(reviewBatchId);
+  return p;
+}
+test('dedicated approval prepares separate submission confirmation, never posts automatically',async()=>{
+  const p=await executionPage(),e=p.elements;
+  assert.match(e.d.innerHTML,/Review execution/);
+  assert.equal(p.calls.filter(c=>c.url.endsWith('/execute')).length,0);
+  await p.batchAction();
+  assert.match(e.d.innerHTML,/Submit debit notes/);
+  assert.match(e.d.innerHTML,/stop all other chat/i);
+  e['execute-ack'].checked=false;
+  await p.confirm(reviewBatchId);
+  assert.equal(p.calls.filter(c=>c.url.endsWith('/execute')).length,0);
+  e['execute-ack'].checked=true;
+  await p.confirm('wrong');
+  assert.equal(p.calls.filter(c=>c.url.endsWith('/execute')).length,0);
+  await p.confirm(reviewBatchId);
+  assert.deepEqual(JSON.parse(p.calls.find(c=>c.url.endsWith('/execute')).options.body),
+    {confirm:reviewBatchId,execution_id:executionId,workers_stopped:true,authorize_submission:true});
+  assert.match(e.d.innerHTML,/Batch Completed/);
+  assert.match(e.d.innerHTML,/ACC-PINV-2026-00001/);
+  assert.match(e.d.innerHTML,/No email sent/);
+  assert.equal(p.calls.filter(c=>c.url.endsWith('/execute')).length,1);
+});
+test('execution failure does not replay or offer another execution',async()=>{
+  const p=await executionPage(),e=p.elements;
+  p.responses[reviewUrl+'/execute']={code:503,data:{error:'Execution outcome could not be confirmed.'}};
+  await p.batchAction();e['execute-ack'].checked=true;await p.confirm(reviewBatchId);
+  assert.match(e.d.innerHTML,/Execution not confirmed/);
+  assert.match(e.d.innerHTML,/Do not replay/);
+  assert.doesNotMatch(e.d.innerHTML,/Submit debit notes/);
+  assert.equal(p.calls.filter(c=>c.url.endsWith('/execute')).length,1);
+});
+test('Ready from another session offers verification, not execution',async()=>{
+  const p=await reviewPage({...detailFixture,status:'Ready',execution_available:false});
+  assert.match(p.elements.d.innerHTML,/Verify batch/);
+  assert.doesNotMatch(p.elements.d.innerHTML,/Review execution|Submit debit notes/);
 });
